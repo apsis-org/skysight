@@ -2,6 +2,8 @@
 
 A macOS desktop app for viewing GitHub issues and PRs across multiple owners (users and orgs). Built with Tauri v2, React, and TypeScript.
 
+![Skysight showing open issues for an organization, with a repository sidebar, labels, and update times](.github/assets/screenshot.png)
+
 ## Requirements
 
 - Xcode Command Line Tools
