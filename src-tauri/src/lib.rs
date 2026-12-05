@@ -1,0 +1,84 @@
+mod auth;
+mod cache;
+mod commands;
+mod config;
+mod error;
+mod github;
+mod poller;
+
+use std::sync::Arc;
+
+use tauri_specta::{Builder, ErrorHandlingMode, collect_commands, collect_events};
+
+/// Output path for the frontend types (`src/bindings.ts`).
+#[cfg(any(debug_assertions, test))]
+const BINDINGS_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/bindings.ts");
+
+/// Commands callable from the frontend. Types are exported to TypeScript with tauri-specta.
+fn specta_builder() -> Builder<tauri::Wry> {
+    Builder::<tauri::Wry>::new()
+        // Return failures as `{ status: "error", error }` instead of throwing, so the frontend can handle each kind.
+        .error_handling(ErrorHandlingMode::Result)
+        .commands(collect_commands![
+            commands::list_sections,
+            commands::get_section,
+            commands::refresh,
+            commands::list_repos,
+            commands::get_item_detail,
+            commands::save_selection,
+            commands::set_hidden,
+            commands::set_poll_interval,
+            commands::get_status,
+            commands::open_url,
+        ])
+        .events(collect_events![
+            poller::SectionUpdated,
+            poller::SectionsChanged,
+            poller::StatusChanged,
+        ])
+}
+
+/// Exports the types. Used only in dev builds and tests.
+#[cfg(any(debug_assertions, test))]
+fn export_bindings(builder: &Builder<tauri::Wry>) {
+    builder
+        .export(specta_typescript::Typescript::default(), BINDINGS_PATH)
+        .expect("Cannot export src/bindings.ts");
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let builder = specta_builder();
+
+    // In dev builds only, re-export the types on every launch.
+    #[cfg(debug_assertions)]
+    export_bindings(&builder);
+
+    let engine = Arc::new(poller::Engine::new().expect("Failed to initialize the app"));
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .manage(Arc::clone(&engine))
+        .invoke_handler(builder.invoke_handler())
+        .setup(move |app| {
+            builder.mount_events(app);
+            // Periodic fetching and config file watching. Closing the window quits the whole app.
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(Arc::clone(&engine).run(handle.clone()));
+            tauri::async_runtime::spawn(engine.watch_config(handle));
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Exports the types in `cargo test` too, so `src/bindings.ts` can be updated without launching the app.
+    #[test]
+    fn export_typescript_bindings() {
+        export_bindings(&specta_builder());
+    }
+}
