@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.0](https://github.com/apsis-org/skysight/compare/v0.1.0...v1.0.0) (2026-12-05)
+
+
+### Miscellaneous Chores
+
+* release 1.0.0 ([ed2bbd0](https://github.com/apsis-org/skysight/commit/ed2bbd0fc1d76bd6792e2039b9ebe819c5a12383))
+
 ## 0.1.0 (2026-12-05)
 
 
