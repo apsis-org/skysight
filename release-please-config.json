@@ -4,6 +4,7 @@
     ".": {
       "release-type": "node",
       "include-component-in-tag": false,
+      "initial-version": "0.1.0",
       "extra-files": [
         {
           "type": "json",
@@ -18,7 +19,7 @@
         {
           "type": "toml",
           "path": "src-tauri/Cargo.lock",
-          "jsonpath": "$.package[?(@.name==='skysight')].version"
+          "jsonpath": "$.package[?(@.name.value==='skysight')].version"
         }
       ]
     }
