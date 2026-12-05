@@ -1,0 +1,19 @@
+name: Release Please
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    steps:
+      # Opens or updates the release PR (version bump + CHANGELOG.md) from Conventional Commits,
+      # and creates the tag and GitHub Release when that PR is merged.
+      # Settings live in release-please-config.json and .release-please-manifest.json.
+      - uses: googleapis/release-please-action@v5
