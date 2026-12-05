@@ -1,0 +1,23 @@
+import type { AppError } from "../bindings";
+
+/** Turns an error into a message for the UI. */
+export function errorMessage(error: AppError): string {
+  switch (error.kind) {
+    case "ghNotFound":
+      return "GitHub CLI was not found. Install gh, or set ghPath in the config file to its path.";
+    case "notLoggedIn":
+      return `GitHub CLI is not logged in. Run gh auth login in a terminal. (${error.message})`;
+    case "network":
+      return `Offline. Showing the latest results; Skysight refetches when the connection is back. (${error.message})`;
+    case "query":
+      return `Search query error: ${error.message}`;
+    case "config":
+      return `Config file error: ${error.message}`;
+    case "sectionNotFound":
+      return `No repositories are selected for ${error.message}. The config file may have changed.`;
+    case "urlNotAllowed":
+      return `This URL cannot be opened: ${error.message}`;
+    case "unexpected":
+      return `Unexpected error: ${error.message}`;
+  }
+}

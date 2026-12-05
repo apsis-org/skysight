@@ -1,0 +1,372 @@
+import { type MouseEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type AppError,
+  type Comment_Serialize as Comment,
+  type ItemDetail_Serialize as ItemDetail,
+  type Item_Serialize as Item,
+  type Person_Serialize as Person,
+  commands,
+} from "../bindings";
+import { errorMessage } from "../lib/errorMessage";
+import { sanitizeHtml } from "../lib/html";
+import { linkedTone, stateLabel } from "../lib/linked";
+import { relativeAgo } from "../lib/relativeTime";
+import { Avatar } from "./Avatar";
+import { ChipOverflow } from "./ChipOverflow";
+import { CloseIcon, ExternalIcon, StateIcon } from "./Icons";
+import { checksChips, personChips, reviewerChips, linkedChips, statusChips } from "./ItemRow";
+import { LabelList } from "./LabelList";
+
+/** Number of fetched details to keep, so moving between rows doesn't refetch (memory only). */
+const CACHE_LIMIT = 100;
+/** Don't fetch while moving quickly through rows with j / k; fetch once it settles (ms). */
+const FETCH_DELAY = 150;
+
+const cache = new Map<string, ItemDetail>();
+
+/** Include the updated time in the key so it refetches when updated on GitHub. */
+function cacheKey(item: Item): string {
+  return `${item.id}@${item.updatedAt}`;
+}
+
+function remember(key: string, detail: ItemDetail) {
+  cache.delete(key);
+  cache.set(key, detail);
+  if (cache.size > CACHE_LIMIT) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+}
+
+type Loaded = { key: string; detail: ItemDetail | null; error: AppError | null };
+
+/** Fetch a row's body and comments. `detail` is `null` until done. */
+function useItemDetail(item: Item): Loaded {
+  const key = cacheKey(item);
+  const [loaded, setLoaded] = useState<Loaded>({ key: "", detail: null, error: null });
+
+  useEffect(() => {
+    if (cache.has(key)) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      const result = await commands.getItemDetail(item.id);
+      if (cancelled) return;
+      if (result.status === "ok") {
+        remember(key, result.data);
+        setLoaded({ key, detail: result.data, error: null });
+      } else {
+        setLoaded({ key, detail: null, error: result.error });
+      }
+    }, FETCH_DELAY);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [key, item.id]);
+
+  const cached = cache.get(key);
+  if (cached) return { key, detail: cached, error: null };
+  return loaded.key === key ? loaded : { key, detail: null, error: null };
+}
+
+/** Body / comment HTML rendered by GitHub. */
+function Markdown({ html }: { html: string }) {
+  const safe = useMemo(() => sanitizeHtml(html), [html]);
+  if (!safe.trim()) return <p className="detail-empty-body">No description provided.</p>;
+  return <div className="markdown" dangerouslySetInnerHTML={{ __html: safe }} />;
+}
+
+/**
+ * One entry in the conversation (body or comment). Avatar on the left, joined by the conversation's vertical line.
+ * The body (`isDescription`) gets a slightly lighter surface to set it apart from comments.
+ */
+function Post({
+  author,
+  createdAt,
+  html,
+  now,
+  isDescription = false,
+}: {
+  author: Person | null;
+  createdAt: string;
+  html: string;
+  now: Date;
+  isDescription?: boolean;
+}) {
+  const login = author?.login ?? "ghost";
+  return (
+    <article className={`detail-post${isDescription ? " detail-post-description" : ""}`}>
+      <span className="detail-post-avatar">
+        <Avatar login={login} url={author?.avatarUrl ?? null} />
+      </span>
+      <div className="detail-post-card">
+        <header className="detail-post-header">
+          <span className="detail-post-author">{login}</span>
+          <span className="detail-post-action">{isDescription ? "opened" : "commented"}</span>
+          <time className="detail-post-time" dateTime={createdAt} title={createdAt}>
+            {relativeAgo(createdAt, now)}
+          </time>
+          {isDescription && <span className="detail-post-kind">Description</span>}
+        </header>
+        <div className="detail-post-body">
+          <Markdown html={html} />
+        </div>
+      </div>
+    </article>
+  );
+}
+
+/** Placeholder while the body loads (lines mimicking body text). Screen readers only hear "Loading". */
+function PostSkeleton() {
+  return (
+    <div className="detail-post detail-post-description detail-skeleton" role="status">
+      <span className="detail-post-avatar">
+        <span className="avatar skeleton-block" />
+      </span>
+      <div className="detail-post-card">
+        <div className="detail-post-header">
+          <span className="skeleton-block skeleton-line" style={{ width: "34%" }} />
+        </div>
+        <div className="detail-post-body" aria-hidden="true">
+          {["92%", "78%", "86%", "48%"].map((width) => (
+            <span key={width} className="skeleton-block skeleton-line" style={{ width }} />
+          ))}
+        </div>
+        <span className="visually-hidden">Loading…</span>
+      </div>
+    </div>
+  );
+}
+
+/** One info row (omitted when empty). */
+function Field({ name, children }: { name: string; children: ReactNode }) {
+  return (
+    <>
+      <dt>{name}</dt>
+      <dd>{children}</dd>
+    </>
+  );
+}
+
+/**
+ * Details of the selected issue / PR, shown to the right of the list. Body and comments are fetched from GitHub when opened.
+ * Links inside are never opened in the app; only github.com links open in the browser.
+ */
+export function DetailPanel({
+  item,
+  now,
+  onClose,
+  onOpenUrl,
+  onFocusList,
+}: {
+  item: Item;
+  now: Date;
+  onClose: () => void;
+  /** Open a github.com URL in the browser. */
+  onOpenUrl: (url: string) => void;
+  /** Return focus to the selected row in the list (on ← inside the panel). */
+  onFocusList: () => void;
+}) {
+  const { detail, error } = useItemDetail(item);
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  // When switching to another row, start reading from the top.
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: 0 });
+  }, [item.id]);
+
+  /** Links in the body. Prevent navigating to the target, and open only github.com links. */
+  const onClickLink = (event: MouseEvent<HTMLDivElement>) => {
+    if (!(event.target instanceof Element)) return;
+    const anchor = event.target.closest("a");
+    if (!anchor) return;
+    event.preventDefault();
+    const href = anchor.getAttribute("href") ?? "";
+    if (href.startsWith("#")) {
+      // Link to a heading within the same body (GitHub prefixes ids with user-content-).
+      const id = decodeURIComponent(href.slice(1));
+      const target =
+        scrollRef.current?.querySelector(`[id="${CSS.escape(`user-content-${id}`)}"]`) ??
+        scrollRef.current?.querySelector(`[id="${CSS.escape(id)}"]`);
+      target?.scrollIntoView({ block: "start" });
+      return;
+    }
+    if (href.startsWith("https://github.com/")) onOpenUrl(href);
+  };
+
+  // Draft is shown in the header's state pill, so the info section shows only the review state.
+  const status = statusChips(item).filter((chip) => chip.key !== "draft");
+  const checks = checksChips(item);
+  const comments: readonly Comment[] = detail?.comments ?? [];
+  const commentCount = detail?.commentCount ?? item.commentCount;
+  const olderComments = detail ? detail.commentCount - comments.length : 0;
+  const tone = linkedTone(item, item.isPullRequest);
+  const author = item.author?.login ?? "ghost";
+  const hasChanges = item.additions !== null || item.deletions !== null;
+
+  return (
+    <aside className="detail" aria-label={`Details of #${item.number}`}>
+      <header className="detail-bar">
+        <span className="detail-ref" title={item.repository}>
+          <span className="detail-repo">{item.repository}</span>
+          <span className="detail-number">#{item.number}</span>
+        </span>
+        <button
+          type="button"
+          className="toolbar-button icon-button detail-open"
+          onClick={() => onOpenUrl(item.url)}
+          title="Open in GitHub (o)"
+        >
+          <ExternalIcon />
+          <span>GitHub</span>
+        </button>
+        <button
+          type="button"
+          className="toolbar-button icon-button"
+          onClick={onClose}
+          aria-label="Close details"
+          title="Close (Esc)"
+        >
+          <CloseIcon />
+        </button>
+      </header>
+
+      {/*
+       * → on a list row focuses this; ↑↓ scroll it (the browser's native scrolling).
+       * ← returns to the list. Not a Tab stop (reached from the list with →).
+       */}
+      <div
+        className="detail-scroll"
+        ref={scrollRef}
+        tabIndex={-1}
+        onClick={onClickLink}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowLeft" || event.shiftKey || event.target !== event.currentTarget)
+            return;
+          // Don't let the window-wide ← (move to the sidebar) handle it.
+          event.preventDefault();
+          onFocusList();
+        }}
+      >
+        {/* Rebuild the content on every row switch, with a short fade to signal that it changed. */}
+        <div className="detail-content" key={item.id}>
+          <header className="detail-head">
+            <span className={`detail-state state-${tone}`}>
+              <StateIcon isPullRequest={item.isPullRequest} tone={tone} />
+              {stateLabel(item)}
+            </span>
+            <h2 className="detail-title">{item.title}</h2>
+            <p className="detail-byline">
+              <span className="detail-byline-author">{author}</span> opened{" "}
+              <time dateTime={item.createdAt} title={item.createdAt}>
+                {relativeAgo(item.createdAt, now)}
+              </time>
+              <span className="detail-byline-sep" aria-hidden="true">
+                ·
+              </span>
+              updated{" "}
+              <time dateTime={item.updatedAt} title={item.updatedAt}>
+                {relativeAgo(item.updatedAt, now)}
+              </time>
+            </p>
+          </header>
+
+          <dl className="detail-fields">
+            {status.length > 0 && (
+              <Field name="Review">
+                <ChipOverflow chips={status} wrap />
+              </Field>
+            )}
+            {checks.length > 0 && (
+              <Field name="Checks">
+                <ChipOverflow chips={checks} wrap />
+              </Field>
+            )}
+            {item.labels.length > 0 && (
+              <Field name="Labels">
+                <LabelList labels={item.labels} wrap />
+              </Field>
+            )}
+            {item.assignees.length > 0 && (
+              <Field name="Assignees">
+                <ChipOverflow chips={personChips(item.assignees)} wrap />
+              </Field>
+            )}
+            {item.reviewers.length > 0 && (
+              <Field name="Reviewers">
+                <ChipOverflow chips={reviewerChips(item.reviewers)} wrap />
+              </Field>
+            )}
+            {item.linked.length > 0 && (
+              <Field name="Linked">
+                <ChipOverflow chips={linkedChips(item, onOpenUrl)} wrap />
+              </Field>
+            )}
+            {item.baseRef && item.headRef && (
+              <Field name="Branch">
+                <span className="detail-branch">
+                  <code className="detail-ref-name">{item.baseRef}</code>
+                  <span className="detail-branch-arrow" aria-hidden="true">
+                    ←
+                  </span>
+                  <span className="visually-hidden">from</span>
+                  <code className="detail-ref-name">{item.headRef}</code>
+                </span>
+              </Field>
+            )}
+            {hasChanges && (
+              <Field name="Changes">
+                <span className="detail-changes">
+                  <span className="additions">+{item.additions ?? 0}</span>
+                  <span className="deletions">−{item.deletions ?? 0}</span>
+                </span>
+              </Field>
+            )}
+            {item.milestone && <Field name="Milestone">{item.milestone}</Field>}
+          </dl>
+
+          <section className="detail-thread" aria-label="Conversation">
+            <h3 className="detail-thread-heading">
+              Conversation
+              <span className="detail-thread-count">
+                {commentCount} {commentCount === 1 ? "comment" : "comments"}
+              </span>
+            </h3>
+            {error ? (
+              <p className="detail-error" role="alert">
+                {errorMessage(error)}
+              </p>
+            ) : !detail ? (
+              <PostSkeleton />
+            ) : (
+              <div className="detail-thread-list">
+                <Post
+                  author={item.author}
+                  createdAt={item.createdAt}
+                  html={detail.bodyHtml}
+                  now={now}
+                  isDescription
+                />
+                {olderComments > 0 && (
+                  <p className="detail-older">
+                    {olderComments} earlier {olderComments === 1 ? "comment" : "comments"} not
+                    shown. <a href={item.url}>Open in GitHub</a>
+                  </p>
+                )}
+                {comments.map((comment) => (
+                  <Post
+                    key={comment.url}
+                    author={comment.author}
+                    createdAt={comment.createdAt}
+                    html={comment.bodyHtml}
+                    now={now}
+                  />
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+    </aside>
+  );
+}

@@ -1,0 +1,3164 @@
+/*
+ * Visual direction: the night sky (the Apsis universe). Dark palette only (ignores the OS appearance setting).
+ * - Three surface layers: the deepest (the tab row; the status bar uses --bg, the sidebar paints no surface) → the list (translucent surface) → floating layer (menus, dialogs).
+ * - Behind the list, lay a nebula and a faint glow on the horizon.
+ * - Use the accent only for "where you are looking now". Starlight (warm white).
+ * - Rows get no markers for "me", tags, or review state (no left-edge stripe). Read them from Assignees, the title chips, and the Status column.
+ * - Numbers, column names, and the status bar are monospace (SF Mono). Uppercase column names and the status bar get extra letter spacing.
+ * - Five text sizes: 11 / 12 / 13 / 14 / 15px (14px only for row titles in the list). The exception is the onboarding heading (34px).
+ *   Button heights are 24 / 30 / 36px.
+ * - Three corner radii: controls and attribute chips (me, Private, linked numbers) 4px, floating surfaces 8px,
+ *   state/label pills and icons 999px / 50%.
+ * - Rows are distinguished by two surface levels: hover (a very faint surface) < selected row (surface plus inner line).
+ */
+:root {
+  /* The Apsis universe */
+  --void: #07070c;
+  --bg: #0c0d16;
+  /*
+   * At 60% the nebula and glow show faintly even behind rows (at 78% the sky was barely visible once rows filled the list).
+   * Even where all the sky's light overlaps and is brightest, --fg keeps 8.9:1 and --muted keeps 5.0:1.
+   * --row-solid is this surface composited over --bg.
+   */
+  --row-surface: rgb(16 17 27 / 60%);
+  --row-solid: #0e0f19;
+  --header-surface: #0a0b13;
+  --raised: #151729;
+  /* Light text on a dark surface bleeds and glows, so don't push it too close to white (12.9:1 against the row surface). Pure white is only for the selected row. */
+  --fg: #d6d4e1;
+  --fg-strong: #ffffff;
+  /* Color that dims rows other than "me" / tagged ones. Keep a distinguishable gap from --fg (9.5:1, above --muted's 7.2:1). */
+  --fg-dim: #b8b6c8;
+  --muted: #a09eb7;
+  --faint: #7b7990;
+  --border: #23253b;
+  --border-strong: #464a6e;
+  --hover: rgb(245 240 221 / 5%);
+  --row-hover: rgb(245 240 221 / 4%);
+  --selected: rgb(108 96 232 / 22%);
+  --selected-line: rgb(245 240 221 / 50%);
+  /* The selected row is painted in starlight color (no cool-toned surface). */
+  --row-selected: rgb(245 240 221 / 11%);
+  --row-selected-line: rgb(245 240 221 / 72%);
+  --mark: #f5f0dd;
+  --pin-shadow: rgb(0 0 0 / 60%);
+  --pin-edge: rgb(0 0 0 / 22%);
+  --accent: #f5f0dd;
+  --on-accent: #0c0d16;
+  --focus: #f5f0dd;
+  /*
+   * State colors. Saturation reduced to 55% of the original (#6fe0b0, etc.) so they don't pop on dark surfaces (hue preserved).
+   * Even where the sky's light is brightest, they keep at least 6.0:1 as text.
+   */
+  --approved: #88c7ac;
+  --changes: #e1a198;
+  --pending: #d4bb8a;
+  --merged: #c5bceb;
+  /* Share of the state color mixed into state badge borders. Weakened so it doesn't look harsh on dark surfaces. */
+  --badge-line: 40%;
+  --error-bg: #3a1418;
+  --error-fg: #ffb3a8;
+  --backdrop: rgb(3 3 8 / 62%);
+  --shadow: 0 24px 64px rgb(0 0 0 / 55%), inset 0 1px 0 rgb(245 240 221 / 6%);
+
+  --font-ui: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+  --ease-cosmic: cubic-bezier(0.16, 1, 0.3, 1);
+  /* Height of a list row (including the bottom border). Kept tight so many rows are visible at once even with lots of items. */
+  --row-height: 36px;
+
+  color-scheme: dark;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--fg);
+  background: var(--bg);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+}
+
+/* The focus ring is the same for every control. Ones pulled inward only change outline-offset below. */
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/*
+ * Text inputs and selects get no thick ring. Focus stays on them even after a mouse click (or when auto-focused on open),
+ * and a thick ring each time looks heavy. While focused, only brighten the border slightly.
+ * Apply to :focus as well as :focus-visible (in the WebView, a select clicked with the mouse may not match
+ * :focus-visible and the default :focus ring can appear).
+ */
+input:not([type="checkbox"]):focus,
+select:focus,
+textarea:focus {
+  border-color: color-mix(in srgb, var(--focus) 55%, transparent);
+  outline: none;
+}
+
+/*
+ * Checkbox. Instead of the OS's white control, drawn with a thin rounded border like the star-chart lines (kept square,
+ * since a star shape would be confused with the favorite mark). When checked, a check-shaped constellation lights up inside:
+ * ::after is three points of light (only the top-right one slightly brighter, with a faint halo), ::before is the thin line connecting them.
+ * The mark is drawn in a 10px box centered in the border. Shapes use clip-path and radial-gradient (CSP blocks loading images).
+ */
+input[type="checkbox"] {
+  display: inline-grid;
+  flex-shrink: 0;
+  place-content: center;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+  appearance: none;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+input[type="checkbox"]::before,
+input[type="checkbox"]::after {
+  grid-area: 1 / 1;
+  width: 10px;
+  height: 10px;
+  content: "";
+  opacity: 0;
+  transform: scale(0.4);
+  transition:
+    opacity 160ms ease,
+    transform 160ms var(--ease-cosmic);
+}
+
+/* Line connecting the stars (1px). Weaker than the points so the points read as the main element. */
+input[type="checkbox"]::before {
+  background: color-mix(in srgb, var(--accent) 60%, transparent);
+  clip-path: polygon(10.5% 55.5%, 41.5% 86.6%, 90% 23%, 82% 17%, 40.5% 71.4%, 17.5% 48.5%);
+}
+
+/* The three stars. */
+input[type="checkbox"]::after {
+  background:
+    radial-gradient(
+      circle at 8.6px 2px,
+      var(--accent) 0 1.3px,
+      color-mix(in srgb, var(--accent) 35%, transparent) 1.8px,
+      transparent 3px
+    ),
+    radial-gradient(circle at 4.1px 7.9px, var(--accent) 0 1.1px, transparent 1.6px),
+    radial-gradient(circle at 1.4px 5.2px, var(--accent) 0 1.1px, transparent 1.6px);
+}
+
+input[type="checkbox"]:checked {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+input[type="checkbox"]:checked::before,
+input[type="checkbox"]:checked::after {
+  opacity: 1;
+  transform: scale(1);
+}
+
+input[type="checkbox"]:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+input[type="checkbox"]:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  input[type="checkbox"],
+  input[type="checkbox"]::before,
+  input[type="checkbox"]::after {
+    transition: none;
+  }
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+.toolbar {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 12px;
+  height: 51px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.section-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  font-size: 15px;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.refresh,
+.toolbar-button {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.refresh:hover:not(:disabled),
+.toolbar-button:hover {
+  background: var(--hover);
+}
+
+/* Icon-only button. Square, with the icon centered. */
+.icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 30px;
+  padding: 0 6px;
+}
+
+.icon {
+  display: block;
+  flex-shrink: 0;
+}
+
+.icon.spinning {
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.toolbar-button[aria-expanded="true"] {
+  background: var(--selected);
+  border-color: var(--selected-line);
+}
+
+/* Menu for choosing visible columns. Overlaid below the button. */
+.column-menu {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  min-width: 160px;
+  padding: 6px 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--raised);
+  box-shadow: var(--shadow);
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 0 14px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.menu-item:hover {
+  background: var(--hover);
+}
+
+.menu-separator {
+  width: 100%;
+  margin: 6px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+.menu-action {
+  min-height: 30px;
+  padding: 0 14px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.menu-action:hover {
+  background: var(--hover);
+}
+
+.menu-action:focus-visible,
+.menu-item:has(input:focus-visible) {
+  outline-offset: -2px;
+}
+
+.menu-item:has(input:disabled) {
+  color: var(--muted);
+  cursor: default;
+}
+
+.refresh:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.error {
+  position: relative;
+  z-index: 2;
+  margin: 0;
+  padding: 8px 16px;
+  background: var(--error-bg);
+  color: var(--error-fg);
+}
+
+.empty {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  margin: 0;
+  padding: 24px;
+  color: var(--muted);
+}
+
+/* Text placed directly on the sky. Darken (or lighten) the sky only behind the text so the nebula and glow don't overlap the letters. */
+.body > .empty {
+  background: radial-gradient(ellipse 60% 90% at 0% 0%, var(--bg) 45%, transparent 100%);
+}
+
+/* When filtering yields 0 items. Placed as a continuation of the table surface; the sky does not show through behind the text. */
+.list .empty-match {
+  flex: none;
+  padding: 16px 16px 18px;
+  border-bottom: 1px solid var(--border);
+  background: var(--row-surface);
+  color: var(--fg-dim);
+  font-size: 15px;
+}
+
+kbd {
+  display: inline-block;
+  min-width: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+}
+
+/* When there are no items for the fetched conditions. */
+.clear-sky {
+  padding: 48px 56px;
+}
+
+.clear-sky-title {
+  margin: 0 0 4px;
+  color: var(--fg);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.clear-sky-text {
+  margin: 0;
+}
+
+/*
+ * The sky. Laid behind the body (sidebar and list) and the onboarding screen shown before a repository is chosen.
+ * A faint band of glow in starlight color (#f5f0dd) rising from the horizon (the top edge of the status bar),
+ * and a faint diagonal Milky Way. Only the very bottom is warm. Nebulae (.nebula) drift on top.
+ * No star dots (small dots don't read as glowing; they look like dust or smudges on the screen).
+ * The height of the horizon surface is --horizon.
+ */
+.body,
+.setup {
+  --horizon: 28px;
+
+  position: relative;
+  /*
+   * Every horizon glow fades along a (1 - t)² curve so the rate of change is zero where it vanishes.
+   * Fading with straight-line segments bends the rate of brightness change at each joint, which shows as faint horizontal lines.
+   */
+  background:
+    /* Warm light at the very bottom of the horizon (the remnant of an afterglow). */
+    linear-gradient(
+      0deg,
+      rgb(255 214 160 / 12%) 0,
+      rgb(255 214 160 / 8.3%) calc(var(--horizon) / 3),
+      rgb(255 214 160 / 5.3%) calc(var(--horizon) * 2 / 3),
+      rgb(255 214 160 / 3%) var(--horizon),
+      rgb(255 214 160 / 1.3%) calc(var(--horizon) * 4 / 3),
+      rgb(255 214 160 / 0.3%) calc(var(--horizon) * 5 / 3),
+      transparent calc(var(--horizon) * 2)
+    ),
+    /* Horizon glow. Brightest in the center. Kept subdued so it stands out less than the table. */
+    radial-gradient(
+      ellipse 75% 36% at 50% 100%,
+      rgb(245 240 221 / 9%) 0,
+      rgb(245 240 221 / 5.1%) 18%,
+      rgb(245 240 221 / 2.3%) 36%,
+      rgb(245 240 221 / 0.6%) 54%,
+      transparent 72%
+    ),
+    /* Band along the horizon. Extends to the edges to put weight at the bottom of the screen. */
+    linear-gradient(
+      0deg,
+      rgb(245 240 221 / 6%) 0,
+      rgb(245 240 221 / 4.2%) 7.7%,
+      rgb(245 240 221 / 2.7%) 15.3%,
+      rgb(245 240 221 / 1.5%) 23%,
+      rgb(245 240 221 / 0.7%) 30.7%,
+      rgb(245 240 221 / 0.2%) 38.3%,
+      transparent 46%
+    ),
+    linear-gradient(
+      118deg,
+      transparent 30%,
+      rgb(245 240 221 / 3%) 44%,
+      rgb(245 240 221 / 5%) 50%,
+      rgb(245 240 221 / 3%) 56%,
+      transparent 70%
+    ),
+    var(--bg);
+  isolation: isolate;
+}
+
+.body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .icon.spinning {
+    animation: none;
+  }
+}
+
+/*
+ * Nebulae. Above the sky and below the sidebar and list, three large, heavily blurred, faint lights
+ * drift slowly over 90 seconds. Colors are desaturated indigo and starlight cream (not a flashy purple-to-blue
+ * gradient). Dense enough to show faintly through the list's translucent surface.
+ * So the edges never show while drifting, the light layer is a size larger than the frame and clipped by the frame (.nebula).
+ * Only transform is animated (no repaint). Stopped when reduced motion is preferred.
+ */
+.nebula {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  display: block;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.nebula::before {
+  position: absolute;
+  inset: -12%;
+  /*
+   * Light fades smoothly from center to edge (more gently toward the end). Fading linearly and cutting off midway
+   * leaves a visible elliptical outline where it vanishes.
+   */
+  background:
+    radial-gradient(
+      ellipse 34% 28% at 70% 26%,
+      rgb(118 112 178 / 18%) 0,
+      rgb(118 112 178 / 13%) 22%,
+      rgb(118 112 178 / 7%) 45%,
+      rgb(118 112 178 / 2.5%) 68%,
+      rgb(118 112 178 / 0.6%) 86%,
+      transparent 100%
+    ),
+    radial-gradient(
+      ellipse 30% 24% at 28% 58%,
+      rgb(245 240 221 / 8%) 0,
+      rgb(245 240 221 / 5.8%) 22%,
+      rgb(245 240 221 / 3.1%) 45%,
+      rgb(245 240 221 / 1.1%) 68%,
+      rgb(245 240 221 / 0.3%) 86%,
+      transparent 100%
+    ),
+    radial-gradient(
+      ellipse 26% 22% at 56% 80%,
+      rgb(92 112 160 / 12%) 0,
+      rgb(92 112 160 / 8.7%) 22%,
+      rgb(92 112 160 / 4.7%) 45%,
+      rgb(92 112 160 / 1.7%) 68%,
+      rgb(92 112 160 / 0.4%) 86%,
+      transparent 100%
+    );
+  content: "";
+  animation: nebula-drift 90s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+@keyframes nebula-drift {
+  from {
+    transform: translate3d(-3%, -2%, 0) scale(1);
+  }
+  to {
+    transform: translate3d(3%, 2%, 0) scale(1.06);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nebula::before {
+    animation: none;
+  }
+}
+
+/* Sidebar outer frame. Width is set here and the resize handle overlaps the right edge (outside the nav so it doesn't move on scroll). */
+.sidebar-frame {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-shrink: 0;
+}
+
+.sidebar {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  border-right: 1px solid var(--border);
+  /*
+   * No surface paint, so the sky behind it (nebula, horizon glow) reads as continuous with the list side. Even a faint fill
+   * creates a brightness step against the empty area below the list. The boundary is shown only by the right-edge line.
+   */
+  background: transparent;
+}
+
+/* Right-edge resize handle. Straddles the boundary with the list to make it easy to grab. */
+.sidebar-resizer {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  z-index: 3;
+  width: 8px;
+  height: 100%;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.sidebar-resizer::after {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  content: "";
+}
+
+.sidebar-resizer:hover::after,
+.sidebar-resizer:focus-visible::after {
+  background: var(--accent);
+}
+
+.sidebar-resizer:focus-visible {
+  outline: none;
+}
+
+/* Collapsed repositories. Kept rendered but invisible so the maximum width can still be measured. */
+.side-repos.collapsed {
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+
+.side-owner {
+  display: flex;
+  align-items: center;
+}
+
+/*
+ * Expand/collapse button. Same height as the items to make it easy to press. Offset 4px from the sidebar's left edge
+ * so the focus ring isn't clipped by the sidebar edge or overlapping the owner name.
+ */
+.side-toggle {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 24px;
+  height: 28px;
+  margin-left: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.side-toggle:hover {
+  color: var(--fg);
+}
+
+.side-toggle .chevron-icon {
+  transition: transform 120ms ease;
+}
+
+.side-toggle[aria-expanded="false"] .chevron-icon {
+  transform: rotate(-90deg);
+}
+
+.side-toggle:focus-visible {
+  outline-offset: -1px;
+}
+
+.side-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 12px 0 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.side-all {
+  padding-left: 12px;
+  margin-bottom: 4px;
+}
+
+.side-owner-name {
+  padding-left: 4px;
+  font-weight: 600;
+}
+
+/* Repository names align with the owner name (right of the toggle button, 32px from the left edge). */
+.side-repo {
+  padding-left: 32px;
+}
+
+.side-item:hover {
+  background: var(--hover);
+}
+
+.side-item:focus-visible {
+  outline-offset: -2px;
+}
+
+/*
+ * Selected owner/repository. Shown with a faint accent-colored surface and bold (distinguishable from the hover surface).
+ * The text is not accent-colored (the brightest color on a dark screen lined up in a row gets noisy).
+ */
+.side-item.selected {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.side-item.selected .side-count {
+  color: var(--fg);
+}
+
+.side-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-count {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Container for the table. The table fills the remaining height and scrolls vertically when there are many rows. */
+.list-pane {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Table outer frame. The shadows at the pinned-column boundaries are drawn once per column, not per row. */
+.list-frame {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* Height only as far as the rows go (App measures it into --shadow-height). Don't extend vertical lines into empty space. */
+.list-frame::before,
+.list-frame::after {
+  position: absolute;
+  top: 0;
+  z-index: 5;
+  height: var(--shadow-height, 100%);
+  width: 12px;
+  content: "";
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.list-frame::before {
+  left: var(--pin-start-width, 0px);
+  background: linear-gradient(90deg, var(--pin-edge), transparent);
+}
+
+.list-frame::after {
+  right: calc(var(--pin-end-width, 0px) + var(--scrollbar, 0px));
+  background: linear-gradient(270deg, var(--pin-edge), transparent);
+}
+
+.list-frame[data-shadow-start="true"]::before,
+.list-frame[data-shadow-end="true"]::after {
+  opacity: 1;
+}
+
+/*
+ * The list is a table with column headers. The header row and every row use the same grid column definition (`--grid-columns`),
+ * so each column's start and end line up on every row. When the columns are wider in total, it scrolls horizontally.
+ * The only table surface is .list-body (rows have none). It is translucent, letting the sky behind show faintly.
+ */
+.list {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.list-body {
+  flex: none;
+  width: max-content;
+  min-width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  background: var(--row-surface);
+  box-shadow: 0 18px 36px -18px var(--pin-shadow);
+}
+
+/* When scrolling to a row selected with j / k, keep it from hiding under the sticky header row. */
+.list-body > li {
+  scroll-margin-top: 36px;
+}
+
+/*
+ * Rows and the header row. The left padding belongs to the first column (so left-pinned columns start flush at the row's left edge).
+ */
+.list-header,
+.row {
+  display: grid;
+  grid-template-columns: var(--grid-columns);
+  align-items: center;
+  width: max-content;
+  min-width: 100%;
+  padding: 0 10px 0 0;
+}
+
+.list-header > :first-child,
+.row > :first-child {
+  padding-left: 16px;
+}
+
+.list-header {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  flex: none;
+  height: 36px;
+  border-bottom: 1px solid var(--border-strong);
+  background: var(--header-surface);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.th {
+  position: relative;
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 6px;
+  background: var(--header-surface);
+  cursor: grab;
+  user-select: none;
+}
+
+.th.align-center {
+  justify-content: center;
+}
+
+/*
+ * When a center-aligned column (Author, etc.) has a filter button, center the column name in the space left of the button
+ * (the button is at the column's right edge; the space on either side of the name and button is split evenly).
+ */
+.th.align-center.has-action .th-label {
+  margin-left: auto;
+}
+
+.th.align-end {
+  justify-content: flex-end;
+}
+
+/* Column reordering. Dim the column being dragged and show a vertical line at the drop position. */
+.list-header.reordering,
+.list-header.reordering .th {
+  cursor: grabbing;
+}
+
+.th.dragging {
+  opacity: 0.4;
+}
+
+.th.drop-before::before,
+.th.drop-after::after {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  z-index: 3;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  content: "";
+}
+
+.th.drop-before::before {
+  left: -1px;
+}
+
+.th.drop-after::after {
+  right: -1px;
+}
+
+/* Column name. Padded left and right so the focus ring sits outside and doesn't overlap the text. */
+.th-label {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0 -5px;
+  padding: 2px 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: 4px;
+}
+
+.th-label:focus-visible {
+  outline-offset: -1px;
+}
+
+.th-label .icon {
+  display: inline-block;
+  vertical-align: -2px;
+}
+
+/* The column used for sorting. Its name is accent-colored with a direction arrow. */
+.th.sorted {
+  color: var(--accent);
+}
+
+.th .sort-icon {
+  display: inline-block;
+  margin-left: 3px;
+  vertical-align: -1px;
+}
+
+/*
+ * Header-row buttons (label filter, etc.) sit at the column's right edge (so their position is fixed when resizing the column).
+ * When a column is partly hidden under the right-pinned Updated, the header cell shrinks to its visible width (--edge-clip),
+ * so the button lands at the right edge of the visible part and stays visible.
+ */
+.th-action {
+  display: inline-flex;
+  flex-shrink: 0;
+  margin-left: auto;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 28px;
+  height: 28px;
+  margin-right: 2px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.th-action:hover,
+.th-action[aria-expanded="true"] {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.th-action:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Stand out while a filter is active. */
+.th-action.active {
+  background: var(--selected);
+  color: var(--accent);
+}
+
+.th-action-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+/* List for column filters (labels, people). Fixed to the viewport so the table's scrolling doesn't clip it. */
+.column-filter {
+  position: fixed;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  padding: 6px 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: normal;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+/*
+ * The search field isn't a box; it's the top input row of the popup, separated from the list by a single bottom line
+ * (the line color while focused changes via the shared text-input style).
+ */
+.column-filter-search {
+  flex: none;
+  height: 34px;
+  margin: -6px 0 6px;
+  padding: 0 14px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 8px 8px 0 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.column-filter-search::placeholder {
+  color: var(--muted);
+}
+
+.column-filter-options {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* Long labels shrink and truncate instead of pushing out the count. */
+.column-filter-item .label {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Person options. Avatar and name side by side; long names truncate instead of pushing out the count. */
+.column-filter-person {
+  display: inline-flex;
+  flex-shrink: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.column-filter-person .avatar {
+  flex-shrink: 0;
+}
+
+.column-filter-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* "No project" for projects. A weaker color to distinguish it from project names. */
+.column-filter-none {
+  color: var(--muted);
+}
+
+.column-filter-count {
+  margin-left: auto;
+  padding-left: 8px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.column-filter-empty {
+  margin: 0;
+  padding: 4px 14px;
+  color: var(--muted);
+}
+
+.menu-action:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.menu-action:disabled:hover {
+  background: transparent;
+}
+
+/* Column right-edge resize handle. Straddles the boundary with the next column for easy grabbing. Shown only when hovering the header row. */
+.col-resizer {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  z-index: 2;
+  width: 8px;
+  height: 100%;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+/* Column dividers are always visible (to show column boundaries and that they can be resized), and darken when hovering the header row. */
+.col-resizer::after {
+  position: absolute;
+  top: 28%;
+  bottom: 28%;
+  left: 3.5px;
+  width: 1px;
+  background: var(--border-strong);
+  content: "";
+  opacity: 0.55;
+  transition:
+    background-color 120ms ease,
+    opacity 120ms ease;
+}
+
+.list-header:hover .col-resizer::after {
+  opacity: 1;
+}
+
+.list-header .col-resizer:hover::after,
+.col-resizer:focus-visible::after {
+  left: 3px;
+  width: 2px;
+  opacity: 1;
+}
+
+.list-header .col-resizer:hover::after,
+.col-resizer:focus-visible::after {
+  background: var(--accent);
+}
+
+.col-resizer:focus-visible {
+  outline: none;
+}
+
+/*
+ * Row. Height is --row-height. The row and pinned columns share the surface paint (--row-paint)
+ * so that, when scrolling horizontally, other columns' content doesn't show through beneath the pinned columns.
+ */
+.row {
+  /*
+   * The row's base surface. .list-body paints the surface, so rows are transparent (to avoid stacking translucent surfaces twice).
+   * Hover and selection are layered on top of this.
+   * It's an image layer rather than a color so pinned columns can append --row-solid at the end.
+   */
+  --row-base: linear-gradient(transparent, transparent);
+  --row-paint: var(--row-base);
+
+  position: relative;
+  height: var(--row-height);
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--row-paint);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+/*
+ * Hover is only a very faint surface (the title color doesn't change). One step weaker than the selected row (surface + inner line + number color).
+ */
+.row:hover {
+  --row-paint: linear-gradient(var(--row-hover), var(--row-hover)), var(--row-base);
+}
+
+.row.selected {
+  --row-paint: linear-gradient(var(--row-selected), var(--row-selected)), var(--row-base);
+}
+
+.row.selected:hover {
+  --row-paint:
+    linear-gradient(var(--row-hover), var(--row-hover)),
+    linear-gradient(var(--row-selected), var(--row-selected)), var(--row-base);
+}
+
+/* Selecting a row also moves focus to it, so the selection styling is shown instead of the focus ring. */
+.row:focus-visible {
+  outline: none;
+}
+
+/* Inner line of the selected row. Drawn in front of the pinned columns. */
+.row.selected::after {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  box-shadow: inset 0 0 0 1.5px var(--row-selected-line);
+  content: "";
+  pointer-events: none;
+}
+
+/*
+ * While focus is in the sidebar or the tab row, hide the selected row's line. The white outline should mark only one place:
+ * "where the keyboard is now" (with the focus ring and the row line both shown, it was hard to tell where you were).
+ * The background and number color remain, so which row is selected is still clear, and → returns to that row.
+ */
+.app:has(.sidebar:focus-within, .tabs:focus-within, .detail:focus-within) .row.selected::after {
+  display: none;
+}
+
+/* The selected row's number is accent-colored (another cue to distinguish it from hovered or assigned rows). */
+.row.selected .cell-number {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/*
+ * Repository name shown before the title while searching by number. It's a supplement for telling apart the same number in different repositories,
+ * so it's smaller and fainter than the title and not bold (not put in the number column: that would change the column width and break the numbers' vertical alignment).
+ */
+.title-repo {
+  flex: none;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.cell {
+  min-width: 0;
+  padding: 0 6px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+/* The first column and pinned columns stretch to the full row height (to cover columns beneath them when pinned). */
+.row > :first-child {
+  position: relative;
+  align-self: stretch;
+  line-height: calc(var(--row-height) - 1px);
+}
+
+/*
+ * So you can tell which row it is while scrolling horizontally, pin the number and title to the left and Updated to the right (App.tsx
+ * decides whether to pin and adds pin-start / pin-number / pin-end to .list). The column order doesn't change.
+ */
+.list.pin-number .cell-number,
+.list.pin-start .cell-title,
+.list.pin-end .cell-updated {
+  position: sticky;
+  z-index: 1;
+}
+
+/* In the header row, put pinned column names in front of the resize handles of columns passing beneath (z-index: 2). */
+.list.pin-number .list-header .cell-number,
+.list.pin-start .list-header .cell-title,
+.list.pin-end .list-header .cell-updated {
+  z-index: 4;
+}
+
+.list.pin-number .cell-number {
+  left: 0;
+}
+
+.list.pin-start .cell-title {
+  left: var(--pin-title-left, 0px);
+}
+
+.list.pin-end .cell-updated {
+  right: 0;
+}
+
+/*
+ * When Updated is pinned to the right, remove the row's right padding (10px) and give it to Updated's right padding instead.
+ * Pinned Updated sticks to the table's right edge, so this aligns the text's right edge with the toolbar and status bar,
+ * 16px from the right edge.
+ */
+.list.pin-end .list-header,
+.list.pin-end .row {
+  padding-right: 0;
+}
+
+.list.pin-end .cell-updated {
+  padding-right: 16px;
+}
+
+.list.pin-number .row .cell-number,
+.list.pin-start .row .cell-title,
+.list.pin-end .row .cell-updated {
+  align-self: stretch;
+  line-height: calc(var(--row-height) - 1px);
+}
+
+/*
+ * Paint pinned columns opaque only while columns are passing beneath them (so their text doesn't show through).
+ * Otherwise don't paint (layering it with the row surface doubles the "me" row color and hover,
+ * making only the pinned columns look brighter).
+ */
+.list.pin-number[data-scrolled-start="true"] .row .cell-number,
+.list.pin-start[data-scrolled-start="true"] .row .cell-title,
+.list.pin-end[data-more-end="true"] .row .cell-updated {
+  background: var(--row-paint), var(--row-solid);
+}
+
+/*
+ * The shadow at a pinned column's boundary is drawn once per column on the table's outer frame (.list-frame) (per-cell shadows
+ * look like per-row boxes or vertical stripes). No line at the boundary (a vertical seam would show inside the selected row's surface).
+ * Right-pinned Updated gets a 16px fade on its left in the same paint as the row, dissolving the content of columns passing beneath.
+ * The fade reuses the row paint (assigned, hover, selected), so the row's coloring isn't interrupted at Updated.
+ */
+.list.pin-end .row .cell-updated,
+.list.pin-start .row .cell-title {
+  overflow: visible;
+}
+
+/* Same for the header row (except while drawing the drop-position line during column reordering). */
+.list.pin-end[data-more-end="true"] .list-header .cell-updated:not(.drop-before)::before {
+  position: absolute;
+  top: 0;
+  right: 100%;
+  bottom: 0;
+  width: 16px;
+  background: var(--header-surface);
+  content: "";
+  mask-image: linear-gradient(90deg, transparent, #000);
+  pointer-events: none;
+}
+
+.list.pin-start[data-scrolled-start="true"] .list-header .cell-title:not(.drop-after)::after {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 100%;
+  width: 16px;
+  background: var(--header-surface);
+  content: "";
+  mask-image: linear-gradient(270deg, transparent, #000);
+  pointer-events: none;
+}
+
+/* The left-pinned title also gets a 16px fade on its right (dissolving cut-off text and markers of columns passing beneath). */
+.list.pin-start[data-scrolled-start="true"] .row .cell-title::after {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 100%;
+  width: 16px;
+  background: var(--row-paint), var(--row-solid);
+  content: "";
+  mask-image: linear-gradient(270deg, transparent, #000);
+  pointer-events: none;
+}
+
+.list.pin-end[data-more-end="true"] .row .cell-updated::before {
+  position: absolute;
+  top: 0;
+  right: 100%;
+  bottom: 0;
+  width: 16px;
+  background: var(--row-paint), var(--row-solid);
+  content: "";
+  mask-image: linear-gradient(90deg, transparent, #000);
+  pointer-events: none;
+}
+
+.cell-clip {
+  display: block;
+  overflow: hidden;
+}
+
+/*
+ * Columns partly hidden under the right-pinned Updated (App measures and marks them).
+ * Fit the header and content into the visible width (--edge-clip) so labels and column names aren't cut mid-word
+ * (labels that don't fit collapse into "+N", text is truncated with an ellipsis). Columns whose visible width is too narrow are hidden.
+ */
+.list .edge-clip {
+  max-width: var(--edge-clip, none);
+}
+
+.list .row .edge-clip.cell-text,
+.list .row .edge-clip.cell-time {
+  text-overflow: ellipsis;
+}
+
+.list .edge-hidden {
+  visibility: hidden;
+}
+
+/*
+ * Count and direction of columns hidden to the left/right ("+3 →", "← +2"). Both sit inside a pinned column's box
+ * and don't overlap the neighboring column's header or content. Clicking scrolls in that direction.
+ */
+.th-more,
+.th-less {
+  display: none;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--row-surface);
+  color: var(--fg);
+  font: inherit;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+/* Placed left of the Updated column name (at the column's left edge). */
+.th-more {
+  margin-right: auto;
+}
+
+/* Placed right of the title column name (at the column's right edge). */
+.th-less {
+  margin-left: auto;
+}
+
+.th-more:hover,
+.th-less:hover {
+  border-color: var(--accent);
+  background: var(--hover);
+}
+
+.th-more:focus-visible,
+.th-less:focus-visible {
+  outline-offset: -2px;
+}
+
+.list.pin-end .th-more,
+.list.pin-start[data-scrolled-start="true"] .th-less {
+  display: inline-flex;
+}
+
+.align-center {
+  text-align: center;
+}
+
+.align-end {
+  text-align: right;
+}
+
+.row .cell-number,
+.row .cell-comments,
+.row .cell-time,
+.row .cell-changes {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cell-comments .icon {
+  display: inline-block;
+  vertical-align: -2px;
+}
+
+/*
+ * The row's main element. 14px at regular weight (Japanese glyphs are large, and at 15px medium every row glows equally strong and feels heavy).
+ * "Me" / tagged rows aren't bold either (in a list where many rows match, it becomes a wall of bold).
+ * Config-file tags (attribute chips) go first, and only the title text is truncated.
+ */
+.row .cell-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg);
+  font-size: 14px;
+  font-weight: 400;
+}
+
+/*
+ * Slot for the tags at the start of the title. Matches the widest tag set in the list (`--tag-slot`),
+ * so every row takes the same width and titles start at the same position. Tags are left-aligned.
+ * Uses a minimum width rather than a width so tags aren't clipped even if the measured width is narrower than actual.
+ */
+.title-tags {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+  min-width: var(--tag-slot, 0px);
+}
+
+.title-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The selected row's title gets the strongest color (unchanged on hover). */
+.list-body .row.selected .cell-title {
+  color: var(--fg-strong);
+}
+
+.cell-text {
+  text-overflow: ellipsis;
+}
+
+.cell-text {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.cell-branch {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.additions {
+  color: var(--approved);
+}
+
+.deletions {
+  color: var(--changes);
+}
+
+.cell-chips {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Center-aligned columns (Linked, person avatars) center the group of markers. */
+.cell-chips.align-center {
+  justify-content: center;
+}
+
+/*
+ * Labels and state markers are never cut midway. Markers that don't fit wrap to a second line and are hidden by the height;
+ * ChipOverflow counts the hidden ones and shows "+N". Height matches the markers (18px); only the person avatar column is 20px.
+ */
+.chips {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  height: 18px;
+  overflow: hidden;
+}
+
+.chips > * {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Count of markers hidden for lack of space. Styled as a marker (dashed border) so it reads as "N more". */
+.chip-more {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 999px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  cursor: default;
+}
+
+/* Markers are 11px with an 18px height. One step quieter than the 14px title so they don't compete with the row's main element. */
+.label,
+.badge {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+/* Truncate long names so a single label doesn't take over the column (full text in title). Truncates at the column width when the column is narrow. */
+.cell-chips .label {
+  max-width: min(160px, 100%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/*
+ * Wrapping long titles and labels (toggled from the column menu). Rows grow to fit their content,
+ * and other columns sit at the first line's height (--row-height minus the bottom border), aligned to the top
+ * (the first and pinned columns already sit at the top with this line height, so they line up).
+ */
+.list:is(.wrap-title, .wrap-labels) .row {
+  align-items: start;
+  height: auto;
+  min-height: var(--row-height);
+}
+
+.list:is(.wrap-title, .wrap-labels) .row > .cell {
+  line-height: calc(var(--row-height) - 1px);
+}
+
+.list:is(.wrap-title, .wrap-labels) .row > :is(.cell-chips, .cell-title) {
+  min-height: calc(var(--row-height) - 1px);
+}
+
+/* Titles wrap instead of truncating. Line height and vertical padding are chosen so a single line lands where it does now (19 + 8 × 2 = 35). */
+.list.wrap-title .row .cell-title {
+  align-items: baseline;
+  padding-block: 8px;
+}
+
+.list.wrap-title .title-text {
+  overflow-wrap: anywhere;
+  line-height: 19px;
+  white-space: normal;
+}
+
+/*
+ * The repository name shown while searching by number also uses the title's line height. With the cell's line height (the row height),
+ * baseline alignment pulls the title down by the repository name, shifting it below the number.
+ */
+.list.wrap-title .title-repo {
+  line-height: 19px;
+}
+
+/* Labels wrap and are all shown instead of collapsing into "+N". A single label may expand to the column width. */
+.list.wrap-labels .chips-wrap {
+  height: auto;
+  padding: 8px 0 9px;
+}
+
+.list.wrap-labels .cell-chips .label {
+  max-width: 100%;
+}
+
+/*
+ * GitHub labels. Keep the hue, but weaken them by laying the surface faintly over the list surface (so saturated surfaces don't compete with titles or stars).
+ * LabelChip computes and passes the colors for each palette (text at least 4.5:1 against the surface). A thin inner line keeps the shape.
+ */
+.label {
+  background: var(--label-fill);
+  box-shadow: inset 0 0 0 1px var(--label-line);
+  color: var(--label-ink);
+}
+
+/* Reduce line height by the border width so it fits the .chips height (18px) including the border. */
+.badge {
+  border: 1px solid var(--border-strong);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+/*
+ * Markers are distinguished by shape. States (review, draft) and GitHub labels are pills (999px);
+ * attribute chips (config-file tags, linked numbers, projects, repository attributes like Private) have 4px corners.
+ */
+.badge.tag,
+.badge.linked,
+.badge.project,
+.badge.attr {
+  border-radius: 4px;
+}
+
+/* Config-file tags. They may appear on every row, so no fill; same subdued border and text color as Draft. */
+.badge.tag {
+  flex-shrink: 0;
+}
+
+.badge.review-approved,
+.badge.checks-passing,
+.badge.linked-open {
+  border-color: color-mix(in srgb, var(--approved) var(--badge-line), transparent);
+  color: var(--approved);
+}
+
+.badge.review-changes_requested,
+.badge.checks-failing,
+.badge.linked-closed {
+  border-color: color-mix(in srgb, var(--changes) var(--badge-line), transparent);
+  color: var(--changes);
+}
+
+.badge.review-review_required,
+.badge.checks-running {
+  border-color: color-mix(in srgb, var(--pending) var(--badge-line), transparent);
+  color: var(--pending);
+}
+
+/* The linked item. Clicking opens it, so make it distinguishable from clicking the row. */
+.badge.linked {
+  font-family: var(--font-mono);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.badge.linked:hover {
+  text-decoration: underline;
+}
+
+/* The project the issue belongs to. Clicking opens the project. Long names are truncated like labels. */
+.badge.project {
+  max-width: min(160px, 100%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.badge.project:hover {
+  text-decoration: underline;
+}
+
+/* State of the linked item. Follows GitHub's color coding (draft stays the .badge gray). */
+.badge.linked-merged {
+  border-color: color-mix(in srgb, var(--merged) var(--badge-line), transparent);
+  color: var(--merged);
+}
+
+/* Section tabs. Scroll horizontally when there are many. */
+/* The tab row and, at the right end, the menu for choosing visible tabs. */
+.tabs-bar {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  height: 44px;
+  border-bottom: 1px solid var(--border);
+  background: var(--void);
+}
+
+/* Brand mark. A glowing star (starlight cream) and the name with wide letter spacing. */
+.brand {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 0 16px;
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+}
+
+.brand-symbol {
+  flex-shrink: 0;
+}
+
+.tabs {
+  display: flex;
+  flex: 1;
+  align-self: stretch;
+  align-items: flex-end;
+  gap: 2px;
+  min-width: 0;
+  padding: 0 12px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+/* The right edge aligns at 16px, like the toolbar, table, and status bar. */
+.tab-menu {
+  position: relative;
+  flex-shrink: 0;
+  padding: 0 16px 0 4px;
+}
+
+.tab-menu .menu {
+  right: 16px;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.tab-menu-count {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.menu-note {
+  margin: 0;
+  padding: 4px 14px 6px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.menu-hint {
+  margin-left: auto;
+  padding-left: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.tab {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.tab:hover {
+  color: var(--fg);
+}
+
+.tab:focus-visible {
+  outline-offset: -2px;
+}
+
+/* The selected tab is shown with a thin underline (no glow) and bold. */
+.tab.selected {
+  border-bottom-color: var(--accent);
+  color: var(--fg);
+  font-weight: 600;
+}
+
+/* Tab reordering. Dim the tab being dragged and show a vertical line at the drop position. */
+.tabs {
+  user-select: none;
+}
+
+.tabs.reordering,
+.tabs.reordering .tab {
+  cursor: grabbing;
+}
+
+.tab.dragging {
+  opacity: 0.4;
+}
+
+.tab.drop-before::before,
+.tab.drop-after::after {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  content: "";
+}
+
+.tab.drop-before::before {
+  left: -2px;
+}
+
+.tab.drop-after::after {
+  right: -2px;
+}
+
+.tab-count {
+  min-width: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--hover);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Count on the selected tab. Not filled with the accent; a faint tint with normal text color. */
+.tab.selected .tab-count {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--fg);
+}
+
+.tab-error {
+  color: var(--error-fg);
+  font-weight: 700;
+}
+
+/*
+ * Tabs whose repositories haven't been chosen yet. Shown in text one step fainter than other tabs (--faint),
+ * with a hollow star (a star not yet observed) instead of a count. No opacity is used, keeping at least 4.5:1 against the background.
+ */
+.tab.unconfigured {
+  color: var(--faint);
+}
+
+.tab.unconfigured:hover,
+.tab.unconfigured.selected {
+  color: var(--fg);
+}
+
+.tab-unset {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+}
+
+/* Meaning of the hollow star. Smaller than the tab name, in the same faint color. */
+.tab-unset-text {
+  font-size: 11px;
+  font-weight: 400;
+}
+
+/* Switch buttons fill the inside of the frame (28px) to widen the clickable area. */
+.kind-switch {
+  display: flex;
+  flex-shrink: 0;
+  height: 30px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+}
+
+.kind-switch button {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.kind-switch button:hover {
+  color: var(--fg);
+}
+
+/* The ring goes inside the button so it doesn't overlap the frame or the adjacent button. */
+.kind-switch button:focus-visible {
+  outline-offset: -2px;
+}
+
+/* The selected option. Not filled with the accent; shown with a faint tint, normal text color, and bold. */
+.kind-switch button.selected {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.refresh {
+  flex-shrink: 0;
+}
+
+.search {
+  flex-shrink: 0;
+  width: 220px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--raised);
+  color: inherit;
+  font: inherit;
+}
+
+/*
+ * Status display at the bottom. Painted with --bg, the same as the list's base, so there's no dark step between it and the translucent list
+ * (painting with --void makes only the bottom look cut off in black). The top edge is just a thin horizon line.
+ */
+.statusbar {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 16px;
+  height: 28px;
+  padding: 0 16px;
+  background: var(--bg);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/*
+ * Auto-refresh interval. A small select in the same typeface and size as the status bar text (not too prominent).
+ * The arrow can't be drawn with a CSS background image (CSP blocks data: images), so a chevron icon is overlaid.
+ */
+.poll-interval {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.poll-interval-select {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.poll-interval-select select {
+  height: 20px;
+  padding: 0 20px 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  appearance: none;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.poll-interval-select select:hover {
+  border-color: var(--border-strong);
+  background: var(--hover);
+}
+
+/* The option list (the OS menu) uses the floating surface color. */
+.poll-interval-select option {
+  background: var(--raised);
+  color: var(--fg);
+}
+
+.poll-interval-select .chevron-icon {
+  position: absolute;
+  right: 5px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+/*
+ * Button that opens the keyboard shortcuts list. Same typeface and size as the status bar text so it isn't too prominent.
+ * The list opens upward, above the status bar.
+ */
+.shortcuts {
+  position: relative;
+}
+
+.shortcuts-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.shortcuts-button:hover,
+.shortcuts-button[aria-expanded="true"] {
+  border-color: var(--border);
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.shortcuts-button kbd {
+  min-width: 16px;
+  padding: 0 4px;
+  font-size: 10px;
+  line-height: 14px;
+}
+
+.shortcuts-menu {
+  top: auto;
+  bottom: calc(100% + 8px);
+  max-height: 70vh;
+  padding: 2px 12px 10px;
+  overflow-y: auto;
+  color: var(--fg);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+/* Groups are laid out in 2 columns (1 column is too tall). Columns align at the top. */
+.shortcuts-columns {
+  display: flex;
+  gap: 24px;
+  align-items: flex-start;
+}
+
+/* Key column (shared width across groups in a column) and description column. */
+.shortcuts-list {
+  display: grid;
+  grid-template-columns: max-content max-content;
+  column-gap: 12px;
+  row-gap: 3px;
+  align-items: center;
+  margin: 0;
+}
+
+/* Group names are headings spanning both columns, with space from the group above. */
+.shortcuts-title {
+  grid-column: 1 / -1;
+  margin-top: 8px;
+  padding-bottom: 2px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.shortcuts-keys {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+/* Keys in the list have uniform height and minimum width and don't wrap. */
+.shortcuts-keys kbd {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  font-size: 10px;
+  line-height: 15px;
+  white-space: nowrap;
+}
+
+/* Separator between alternative keys (a "next / previous" pair). */
+.shortcuts-or {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.shortcuts-label {
+  margin: 0;
+  color: var(--fg);
+  white-space: nowrap;
+}
+
+/*
+ * The horizon's line of light. Overlaps the bottom edge of the sky glow (.body's background). No halo; even at the center it stays
+ * a thin 30% line (a strong glow makes the step at the bottom edge stand out).
+ */
+.statusbar::before {
+  position: absolute;
+  top: -1px;
+  right: 0;
+  left: 0;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    rgb(245 240 221 / 6%),
+    rgb(245 240 221 / 30%) 50%,
+    rgb(245 240 221 / 6%)
+  );
+  content: "";
+}
+
+.rate {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.meter {
+  display: block;
+  width: 56px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--border);
+}
+
+/*
+ * Share used. Grows as it nears the limit. While there's headroom it's an uncolored, subdued gray;
+ * only when little is left (.low) does it turn amber as a warning (PR state colors aren't reused).
+ */
+.meter > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--muted);
+}
+
+.meter.low > span {
+  background: var(--pending);
+}
+
+/* Person avatars (author, assignees, reviewers). */
+.avatar {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.avatar-fallback {
+  background: var(--selected);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.cell-avatars .chips {
+  gap: 2px;
+  height: 20px;
+}
+
+/* Reviewers show their state with the border: approved is green, changes requested is red, pending is dashed, others gray. */
+.avatar.reviewer {
+  border: 2px solid var(--border-strong);
+}
+
+.avatar.review-approved {
+  border-color: var(--approved);
+}
+
+.avatar.review-changes_requested {
+  border-color: var(--changes);
+}
+
+.avatar.review-requested {
+  border-style: dashed;
+  border-color: var(--muted);
+}
+
+/* Toolbar button for the repositories and conditions to fetch. Truncated when long. */
+.repo-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 360px;
+  padding: 0 10px;
+  color: var(--muted);
+}
+
+.repo-button:hover {
+  color: var(--fg);
+}
+
+.repo-button-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Guidance for tabs whose repositories haven't been chosen yet. Placed large on the sky. */
+.setup {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 10px;
+  padding: 48px 56px 96px;
+}
+
+.setup > * {
+  position: relative;
+  z-index: 1;
+}
+
+.setup-eyebrow {
+  margin: 0;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+}
+
+.setup-title {
+  margin: 0;
+  font-size: 34px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  line-height: 1.15;
+}
+
+.setup-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.setup-text {
+  max-width: 520px;
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 15px;
+}
+
+/* Dialog for choosing the repositories to fetch. */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--backdrop);
+  backdrop-filter: blur(3px);
+}
+
+.picker {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: min(560px, 100%);
+  max-height: 100%;
+  padding: 20px 22px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  outline: none;
+  animation: rise 240ms var(--ease-cosmic);
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .picker {
+    animation: none;
+  }
+}
+
+.picker-header h2 {
+  margin: 0;
+  font-size: 15px;
+  letter-spacing: -0.01em;
+}
+
+.picker-sub {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.picker-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.picker-section legend {
+  padding: 0;
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.picker-conditions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+
+.picker-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.picker-option:has(input:disabled) {
+  cursor: default;
+}
+
+.picker-hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* The repository list uses the dialog's remaining height and scrolls. */
+.picker-repos {
+  flex: 1;
+  min-height: 0;
+}
+
+.picker-repos-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.picker-count {
+  display: inline-flex;
+  gap: 8px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.picker-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.picker-search {
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+}
+
+/*
+ * Repository list. Height is fixed at 320px both while loading and after (sizing to content makes the dialog grow vertically
+ * when the list arrives, looking like it opened twice). Shrinks down to 120px when the window is short.
+ */
+.picker-list {
+  display: flex;
+  flex-direction: column;
+  height: 320px;
+  min-height: 120px;
+  padding: 4px 0;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+}
+
+/* While "All repositories" is on, the list can't be clicked. The reason is shown in .picker-note above the list. */
+.picker-list[aria-disabled="true"] {
+  color: var(--muted);
+  opacity: 0.5;
+}
+
+.picker-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.picker-repo {
+  padding: 4px 10px;
+}
+
+.picker-repo:hover {
+  background: var(--hover);
+}
+
+.picker-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.picker-empty {
+  margin: 0;
+  padding: 8px 10px;
+  color: var(--muted);
+}
+
+.error-text {
+  color: var(--error-fg);
+}
+
+.picker-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.picker-button {
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.picker-button:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+/*
+ * The primary button isn't filled; it's a surface with a faint starlight tint (a cream fill would be the brightest surface on a dark screen
+ * and glow too strongly in the dialog). The border and text color mark it as a primary button one step stronger than Cancel.
+ */
+.picker-button.primary {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.picker-button.primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+/* Action to stop fetching. Uses the danger color to distinguish it from other buttons. */
+.picker-button.danger {
+  border-color: color-mix(in srgb, var(--changes) 55%, transparent);
+  color: var(--changes);
+}
+
+.picker-button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .side-toggle .chevron-icon {
+    transition: none;
+  }
+}
+
+/*
+ * Illustration on the right half of the onboarding screen (a constellation not yet observed). Dotted stars and lines inside a dotted ring.
+ * Drawn only in the width available to the right of the text so it doesn't overlap (smaller in narrow windows, omitted if narrower still).
+ */
+.setup > .setup-chart {
+  position: absolute;
+  top: 50%;
+  right: 5%;
+  z-index: 0;
+  width: clamp(0px, calc(100% - 640px), 400px);
+  height: auto;
+  aspect-ratio: 1;
+  transform: translateY(-50%);
+  overflow: visible;
+  pointer-events: none;
+}
+
+.setup-chart-ring,
+.setup-chart-star,
+.setup-chart-line,
+.setup-chart-tick {
+  fill: none;
+  stroke: var(--setup-ink);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.setup-chart {
+  --setup-ink: rgb(245 240 221 / 42%);
+}
+
+.setup-chart-ring {
+  stroke-dasharray: 2 6;
+}
+
+.setup-chart-ring.faint {
+  stroke: color-mix(in srgb, var(--setup-ink) 55%, transparent);
+}
+
+.setup-chart-line {
+  stroke: color-mix(in srgb, var(--setup-ink) 70%, transparent);
+  stroke-dasharray: 4 6;
+}
+
+.setup-chart-star {
+  stroke-dasharray: 3 3;
+  stroke-width: 1.5;
+}
+
+/* Narrow windows (around 800px). Limit the sidebar to 148px (enough for owner names and counts) to free up width for the table. */
+@media (max-width: 860px) {
+  .sidebar-frame {
+    max-width: 148px;
+  }
+}
+
+/*
+ * Detail panel. Placed right of the list, showing the selected issue / PR's info, body, and comments.
+ * Sits on the same translucent surface as the list; the boundary is just a left-edge line (pairing with the sidebar's right-edge line).
+ */
+.detail {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  width: clamp(360px, 40%, 640px);
+  min-height: 0;
+  border-left: 1px solid var(--border-strong);
+  background: var(--row-solid);
+}
+
+/* Top strip. Same height and surface as the header row, aligned horizontally with the table header. */
+.detail-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 8px 0 16px;
+  border-bottom: 1px solid var(--border-strong);
+  background: var(--header-surface);
+}
+
+.detail-bar .toolbar-button {
+  height: 26px;
+}
+
+.detail-ref {
+  display: flex;
+  flex: 1;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.detail-repo {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.detail-number {
+  flex-shrink: 0;
+  color: var(--fg);
+}
+
+.detail-open {
+  font-size: 12px;
+}
+
+.detail-scroll {
+  flex: 1;
+  min-height: 0;
+  padding: 16px 20px 32px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/*
+ * When the body pane has focus (arrived from the list with →). No ring around the whole pane;
+ * instead the panel's left-edge line brightens to show "where the keyboard is now" (the list's selected-row line disappears).
+ */
+.detail-scroll:focus {
+  outline: none;
+}
+
+.detail:has(.detail-scroll:focus) {
+  border-left-color: var(--row-selected-line);
+}
+
+/*
+ * Short fade when switching rows. The content is rebuilt per row, so only the entrance is animated.
+ * It moves only 4px (larger movement flickers when moving repeatedly with j / k).
+ */
+.detail-content {
+  animation: detail-in 180ms var(--ease-cosmic);
+}
+
+@keyframes detail-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+/* Header: state pill → title → author and date. */
+.detail-head {
+  margin: 0 0 16px;
+}
+
+/*
+ * State pill. Maps GitHub's color coding (Open is green, merged/completed is purple, closed PR is red, draft is gray)
+ * onto the state colors. Surface is the state color at 12%, border and text in the state color (one step stronger than the list's state badges).
+ */
+.detail-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 10px 0 7px;
+  border: 1px solid color-mix(in srgb, var(--state) var(--badge-line), transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--state) 12%, transparent);
+  color: var(--state);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.detail-state.state-open {
+  --state: var(--approved);
+}
+
+.detail-state.state-closed {
+  --state: var(--changes);
+}
+
+.detail-state.state-merged {
+  --state: var(--merged);
+}
+
+.detail-state.state-draft {
+  --state: var(--muted);
+}
+
+.detail-title {
+  margin: 10px 0 6px;
+  color: var(--fg-strong);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.detail-byline {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.detail-byline-author {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.detail-byline time {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.detail-byline-sep {
+  margin: 0 6px;
+  color: var(--faint);
+}
+
+/*
+ * Info section. Grouped into a single surface with a thin border; rows are separated by faint lines.
+ * Names are small monospace uppercase, written the same way as the header row.
+ */
+.detail-fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  margin: 0 0 22px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--header-surface) 55%, transparent);
+}
+
+.detail-fields:empty {
+  display: none;
+}
+
+.detail-fields :is(dt, dd) {
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.detail-fields > :is(dt, dd):nth-child(-n + 2) {
+  border-top: 0;
+}
+
+.detail-fields dt {
+  padding-right: 4px;
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.detail-fields dd {
+  min-width: 0;
+  margin: 0;
+  font-size: 13px;
+}
+
+.detail-fields .chips-wrap {
+  height: auto;
+}
+
+/* Branches are "base ← head". Names are code-style chips so they're easy to distinguish from the arrow. */
+.detail-branch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.detail-ref-name {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.detail-branch-arrow {
+  color: var(--faint);
+}
+
+.detail-changes {
+  display: flex;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+/* Conversation (body and comments). */
+.detail-thread-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 12px;
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.detail-thread-count {
+  color: var(--muted);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+/* Connect the post avatars with a vertical line on the left (so the conversation can be followed top to bottom). */
+.detail-thread-list {
+  position: relative;
+}
+
+.detail-thread-list::before {
+  position: absolute;
+  top: 14px;
+  bottom: 14px;
+  left: 13.5px;
+  width: 1px;
+  background: var(--border);
+  content: "";
+}
+
+.detail-older,
+.detail-empty-body {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.detail-empty-body {
+  margin: 0;
+  font-style: italic;
+}
+
+.detail-error {
+  padding: 8px 12px;
+  border-radius: 4px;
+  background: var(--error-bg);
+  color: var(--error-fg);
+  font-size: 13px;
+}
+
+/* Notice for omitted comments. It sits on the vertical line, so lay a surface to cut the line. */
+.detail-older {
+  position: relative;
+  margin: 0 0 14px 40px;
+  padding: 6px 10px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 4px;
+  background: var(--row-solid);
+  text-align: center;
+}
+
+.detail-older a {
+  color: var(--accent);
+}
+
+/* One conversation entry: avatar on the left, card on the right. */
+.detail-post {
+  position: relative;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 12px;
+  margin: 0 0 14px;
+}
+
+/* The avatar sits on the vertical line, so outline it with the panel surface to cut the line. */
+.detail-post-avatar {
+  display: flex;
+  justify-content: center;
+  padding-top: 6px;
+}
+
+.detail-post-avatar .avatar {
+  box-shadow: 0 0 0 4px var(--row-solid);
+}
+
+.detail-post-card {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--row-solid);
+}
+
+.detail-post-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--header-surface) 70%, transparent);
+  border-radius: 4px 4px 0 0;
+  font-size: 12px;
+}
+
+.detail-post-author {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.detail-post-action {
+  color: var(--muted);
+}
+
+.detail-post-time {
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+/* Marker for the body only. Same 4px corners as attribute chips, pushed to the right edge. */
+.detail-post-kind {
+  margin-left: auto;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+/* The body gets a surface one step brighter than comments and a stronger border to mark it as the start of the conversation. */
+.detail-post-description .detail-post-card {
+  border-color: var(--border-strong);
+  background: var(--raised);
+}
+
+.detail-post-body {
+  padding: 12px 14px;
+}
+
+/* Placeholder shape while loading. Lines slowly pulse (stopped when reduced motion is preferred). */
+.skeleton-block {
+  display: block;
+  border-radius: 4px;
+  background: var(--border);
+  animation: skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+.skeleton-block.avatar {
+  border-radius: 50%;
+}
+
+.skeleton-line {
+  height: 10px;
+}
+
+.detail-post-body .skeleton-line + .skeleton-line {
+  margin-top: 10px;
+}
+
+.detail-skeleton .detail-post-header {
+  padding-top: 11px;
+  padding-bottom: 11px;
+}
+
+@keyframes skeleton-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .detail-content,
+  .skeleton-block {
+    animation: none;
+  }
+}
+
+/* Text not shown on screen, used only for screen readers. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Markdown rendered by GitHub. Mirrors GitHub's styling subtly to suit the dark surface. */
+.markdown {
+  color: var(--fg);
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.markdown > :first-child {
+  margin-top: 0;
+}
+
+.markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown :is(p, ul, ol, blockquote, pre, table, details) {
+  margin: 0 0 12px;
+}
+
+.markdown :is(h1, h2, h3, h4, h5, h6) {
+  margin: 18px 0 8px;
+  color: var(--fg-strong);
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.markdown h1 {
+  font-size: 18px;
+}
+
+.markdown h2 {
+  font-size: 16px;
+}
+
+.markdown :is(h3, h4, h5, h6) {
+  font-size: 14px;
+}
+
+.markdown :is(ul, ol) {
+  padding-left: 22px;
+}
+
+.markdown li + li {
+  margin-top: 2px;
+}
+
+/* Task lists drop the leading bullet and put the checkbox where the bullet was. */
+.markdown .contains-task-list {
+  padding-left: 4px;
+  list-style: none;
+}
+
+.markdown .task-list-item input {
+  margin: 0 6px 0 0;
+  vertical-align: middle;
+}
+
+.markdown a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  text-underline-offset: 2px;
+}
+
+.markdown a:hover {
+  text-decoration-color: var(--accent);
+}
+
+.markdown :is(code, pre) {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+
+.markdown code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--raised);
+}
+
+.markdown pre {
+  padding: 10px 12px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--void);
+  line-height: 1.5;
+}
+
+.markdown pre code {
+  padding: 0;
+  background: none;
+}
+
+.markdown blockquote {
+  padding: 0 12px;
+  border-left: 3px solid var(--border-strong);
+  color: var(--muted);
+}
+
+.markdown table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.markdown :is(th, td) {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+}
+
+.markdown th {
+  background: var(--raised);
+  font-weight: 600;
+}
+
+.markdown img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 4px;
+}
+
+.markdown hr {
+  height: 1px;
+  margin: 16px 0;
+  border: 0;
+  background: var(--border);
+}
+
+.markdown summary {
+  cursor: pointer;
+}
+
+/* GitHub alerts (> [!NOTE], etc.). */
+.markdown .markdown-alert {
+  padding: 6px 12px;
+  border-left: 3px solid var(--border-strong);
+}
+
+.markdown .markdown-alert-title {
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+
+.markdown .markdown-alert-title svg {
+  display: none;
+}
