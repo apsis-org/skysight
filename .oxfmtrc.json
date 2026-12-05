@@ -1,4 +1,4 @@
 {
   "$schema": "./node_modules/oxfmt/configuration_schema.json",
-  "ignorePatterns": ["src/bindings.ts", "docs/**", "src-tauri/**", "pnpm-lock.yaml"]
+  "ignorePatterns": ["src/bindings.ts", "docs/**", "src-tauri/**", "pnpm-lock.yaml", "CHANGELOG.md"]
 }
