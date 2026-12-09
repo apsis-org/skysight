@@ -2965,6 +2965,95 @@ kbd {
   padding: 12px 14px;
 }
 
+/* A review's result, colored like the reviewer avatars: approved is green, changes requested is red. */
+.detail-post-kind.review-approved {
+  border-color: color-mix(in srgb, var(--approved) var(--badge-line), transparent);
+  color: var(--approved);
+}
+
+.detail-post-kind.review-changes_requested {
+  border-color: color-mix(in srgb, var(--changes) var(--badge-line), transparent);
+  color: var(--changes);
+}
+
+/* A review with neither a message nor threads (e.g. a bare approval) is only its header. */
+.detail-post-header:last-child {
+  border-bottom: 0;
+  border-radius: 4px;
+}
+
+/* Inline review threads under a review, one box per file line. */
+.detail-review-threads {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+}
+
+.detail-post-body + .detail-review-threads {
+  padding-top: 0;
+}
+
+.detail-review-thread {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.detail-review-thread-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 6px 10px;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.detail-review-thread[open] > .detail-review-thread-summary {
+  border-bottom: 1px solid var(--border);
+}
+
+/* File paths can be long, so let them wrap anywhere instead of widening the panel. */
+.detail-review-thread-path {
+  min-width: 0;
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.detail-review-thread-tags {
+  display: flex;
+  flex-shrink: 0;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.detail-review-thread-tag {
+  padding: 0 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.detail-review-comment {
+  padding: 10px 12px;
+}
+
+.detail-review-comment + .detail-review-comment {
+  border-top: 1px solid var(--border);
+}
+
+.detail-review-comment-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+
 /* Placeholder shape while loading. Lines slowly pulse (stopped when reduced motion is preferred). */
 .skeleton-block {
   display: block;

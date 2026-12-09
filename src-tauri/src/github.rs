@@ -817,41 +817,91 @@ pub async fn repositories(
 
 // ---- Single item detail (detail panel) ----
 
-/// Number of comments shown in the detail panel (newest first).
+/// Number of conversation entries shown in the detail panel (newest first): comments, plus reviews for PRs.
 const DETAIL_COMMENTS: u32 = 30;
+/// Number of inline review threads fetched for a PR (newest first).
+const DETAIL_THREADS: u32 = 50;
+/// Number of comments fetched per review thread (oldest first, so the comment that started it is always included).
+const DETAIL_THREAD_COMMENTS: u32 = 30;
 
-/// Body and conversation-tab comments of an issue / PR. Both use the HTML GitHub renders from Markdown.
-macro_rules! detail_fields {
-    () => {
-        r"
+/// Body and conversation of an issue / PR. Every body is the HTML GitHub renders from Markdown.
+/// For PRs, reviews (approve / request changes / comment) and the inline review threads are fetched too:
+/// `comments` alone returns only comments posted directly in the conversation tab.
+const DETAIL_QUERY: &str = r"
+query ($id: ID!, $comments: Int!, $threads: Int!, $threadComments: Int!) {
+  node(id: $id) {
+    ... on Issue {
       bodyHTML
       comments(last: $comments) {
         totalCount
         nodes { author { login avatarUrl(size: 40) } bodyHTML createdAt url }
       }
-"
-    };
-}
-
-const DETAIL_QUERY: &str = concat!(
-    r"
-query ($id: ID!, $comments: Int!) {
-  node(id: $id) {
-    ... on Issue {",
-    detail_fields!(),
-    r"    }
-    ... on PullRequest {",
-    detail_fields!(),
-    r"    }
+    }
+    ... on PullRequest {
+      bodyHTML
+      commentTotal: comments { totalCount }
+      timelineItems(last: $comments, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW]) {
+        filteredCount
+        nodes {
+          __typename
+          ... on IssueComment { author { login avatarUrl(size: 40) } bodyHTML createdAt url }
+          ... on PullRequestReview {
+            id author { login avatarUrl(size: 40) } bodyHTML state submittedAt createdAt url
+          }
+        }
+      }
+      reviewThreads(last: $threads) {
+        nodes {
+          path line isResolved isOutdated
+          comments(first: $threadComments) {
+            nodes {
+              author { login avatarUrl(size: 40) } bodyHTML createdAt url
+              pullRequestReview { id }
+            }
+          }
+        }
+      }
+    }
   }
 }
-"
-);
+";
 
-/// A conversation-tab comment.
+/// A conversation entry: a comment, or a PR review.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Comment {
+    /// `None` for deleted users.
+    pub author: Option<Person>,
+    /// HTML rendered by GitHub from Markdown. May be empty for reviews (e.g. an approval without a message).
+    pub body_html: String,
+    /// When it was posted (submitted, for reviews).
+    pub created_at: String,
+    pub url: String,
+    /// Review result (`APPROVED` / `CHANGES_REQUESTED` / `COMMENTED` / `DISMISSED`). `None` for plain comments.
+    pub review_state: Option<String>,
+    /// Inline review threads started in this review (oldest first), replies included. Empty for plain comments.
+    pub threads: Vec<ReviewThread>,
+}
+
+/// An inline review thread on a line of the diff.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewThread {
+    /// File path the thread is on.
+    pub path: String,
+    /// Line in the current diff. `None` when the line no longer exists (outdated) or the thread is on the whole file.
+    pub line: Option<u32>,
+    pub is_resolved: bool,
+    /// The code the thread was on has since changed.
+    pub is_outdated: bool,
+    /// Comments (oldest first). The first one started the thread; the rest are replies.
+    pub comments: Vec<ReviewComment>,
+}
+
+/// One comment in an inline review thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewComment {
     /// `None` for deleted users.
     pub author: Option<Person>,
     /// HTML rendered by GitHub from Markdown.
@@ -866,10 +916,14 @@ pub struct Comment {
 pub struct ItemDetail {
     /// Body: HTML rendered by GitHub from Markdown (empty string if the body is empty).
     pub body_html: String,
-    /// Comments (oldest first): up to `DETAIL_COMMENTS` of the newest.
+    /// Conversation entries (oldest first): up to `DETAIL_COMMENTS` of the newest. Includes reviews for PRs.
     pub comments: Vec<Comment>,
-    /// Total number of comments (including ones not included in `comments`).
+    /// Total number of comments posted in the conversation tab (reviews not included).
     pub comment_count: u32,
+    /// Total number of submitted reviews. Always 0 for issues.
+    pub review_count: u32,
+    /// Number of earlier entries (comments and reviews) not included in `comments`.
+    pub omitted_count: u32,
 }
 
 #[derive(Deserialize)]
@@ -882,7 +936,14 @@ struct DetailData {
 struct DetailNode {
     #[serde(rename = "bodyHTML")]
     body_html: Option<String>,
+    /// Issues only.
     comments: Option<CommentConnection>,
+    /// PRs only.
+    comment_total: Option<Count>,
+    /// PRs only.
+    timeline_items: Option<TimelineConnection>,
+    /// PRs only.
+    review_threads: Option<Connection<ThreadNode>>,
 }
 
 #[derive(Deserialize)]
@@ -902,6 +963,185 @@ struct CommentNode {
     url: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TimelineConnection {
+    /// Count after the `itemTypes` filter (`totalCount` counts every timeline event).
+    filtered_count: u32,
+    nodes: Vec<Option<TimelineNode>>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "__typename")]
+enum TimelineNode {
+    IssueComment(CommentNode),
+    PullRequestReview(ReviewNode),
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewNode {
+    id: String,
+    author: Option<Author>,
+    #[serde(rename = "bodyHTML")]
+    body_html: String,
+    state: String,
+    submitted_at: Option<String>,
+    created_at: String,
+    url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadNode {
+    path: String,
+    line: Option<u32>,
+    is_resolved: bool,
+    is_outdated: bool,
+    comments: Option<Connection<ThreadCommentNode>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadCommentNode {
+    author: Option<Author>,
+    #[serde(rename = "bodyHTML")]
+    body_html: String,
+    created_at: String,
+    url: String,
+    pull_request_review: Option<ReviewRef>,
+}
+
+#[derive(Deserialize)]
+struct ReviewRef {
+    id: String,
+}
+
+impl From<CommentNode> for Comment {
+    fn from(c: CommentNode) -> Self {
+        Comment {
+            author: c.author.map(Person::from),
+            body_html: c.body_html,
+            created_at: c.created_at,
+            url: c.url,
+            review_state: None,
+            threads: Vec::new(),
+        }
+    }
+}
+
+/// Number of fetched nodes, as a count comparable with GitHub's totals.
+fn fetched(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
+fn issue_detail(body_html: String, comments: Option<CommentConnection>) -> ItemDetail {
+    let (comment_count, nodes) = comments.map_or((0, Vec::new()), |c| (c.total_count, c.nodes));
+    ItemDetail {
+        body_html,
+        omitted_count: comment_count.saturating_sub(fetched(nodes.len())),
+        comments: nodes.into_iter().flatten().map(Comment::from).collect(),
+        comment_count,
+        review_count: 0,
+    }
+}
+
+/// Puts each review thread under the review that started it, the way GitHub's conversation tab does.
+/// Replying to a thread creates a review of its own, which the timeline leaves out, so threads are matched
+/// to the first of their comments whose review is among the fetched reviews.
+fn pr_detail(
+    body_html: String,
+    comment_total: Option<Count>,
+    timeline: TimelineConnection,
+    review_threads: Option<Connection<ThreadNode>>,
+) -> ItemDetail {
+    let review_ids: std::collections::HashSet<String> = timeline
+        .nodes
+        .iter()
+        .flatten()
+        .filter_map(|node| match node {
+            TimelineNode::PullRequestReview(review) => Some(review.id.clone()),
+            _ => None,
+        })
+        .collect();
+
+    let mut threads: std::collections::HashMap<String, Vec<ReviewThread>> =
+        std::collections::HashMap::new();
+    for thread in nodes(review_threads) {
+        let comments: Vec<ThreadCommentNode> = nodes(thread.comments).collect();
+        let Some(review_id) = comments
+            .iter()
+            .filter_map(|c| c.pull_request_review.as_ref())
+            .find(|r| review_ids.contains(&r.id))
+            .map(|r| r.id.clone())
+        else {
+            // Started in a review older than the fetched ones: it belongs to the omitted entries.
+            continue;
+        };
+        threads.entry(review_id).or_default().push(ReviewThread {
+            path: thread.path,
+            line: thread.line,
+            is_resolved: thread.is_resolved,
+            is_outdated: thread.is_outdated,
+            comments: comments
+                .into_iter()
+                .map(|c| ReviewComment {
+                    author: c.author.map(Person::from),
+                    body_html: c.body_html,
+                    created_at: c.created_at,
+                    url: c.url,
+                })
+                .collect(),
+        });
+    }
+
+    let omitted_count = timeline
+        .filtered_count
+        .saturating_sub(fetched(timeline.nodes.len()));
+    let comments = timeline
+        .nodes
+        .into_iter()
+        .flatten()
+        .filter_map(|node| match node {
+            TimelineNode::IssueComment(comment) => Some(Comment::from(comment)),
+            TimelineNode::PullRequestReview(review) => {
+                // A draft review (the viewer's own) hasn't been submitted yet.
+                if review.state == "PENDING" {
+                    return None;
+                }
+                let threads = threads.remove(&review.id).unwrap_or_default();
+                // Nothing to show (e.g. its inline comments were all deleted).
+                if review.state == "COMMENTED"
+                    && threads.is_empty()
+                    && review.body_html.trim().is_empty()
+                {
+                    return None;
+                }
+                Some(Comment {
+                    author: review.author.map(Person::from),
+                    body_html: review.body_html,
+                    created_at: review.submitted_at.unwrap_or(review.created_at),
+                    url: review.url,
+                    review_state: Some(review.state),
+                    threads,
+                })
+            }
+            TimelineNode::Other => None,
+        })
+        .collect();
+
+    let comment_count = comment_total.map_or(0, |c| c.total_count);
+    ItemDetail {
+        body_html,
+        comments,
+        comment_count,
+        review_count: timeline.filtered_count.saturating_sub(comment_count),
+        omitted_count,
+    }
+}
+
 fn parse_detail(body: &str) -> Result<ItemDetail, AppError> {
     let response = GenericResponse::<DetailData>::parse(body)?;
     if response.data.as_ref().is_some_and(|d| d.node.is_none()) && response.errors.is_empty() {
@@ -911,22 +1151,11 @@ fn parse_detail(body: &str) -> Result<ItemDetail, AppError> {
         // Nodes other than issues / PRs have none of the fields (no `bodyHTML`).
         let node = data.node?;
         let body_html = node.body_html?;
-        let (comment_count, comments) = match node.comments {
-            Some(c) => (c.total_count, c.nodes.into_iter().flatten().collect()),
-            None => (0, Vec::new()),
-        };
-        Some(ItemDetail {
-            body_html,
-            comments: comments
-                .into_iter()
-                .map(|c: CommentNode| Comment {
-                    author: c.author.map(Person::from),
-                    body_html: c.body_html,
-                    created_at: c.created_at,
-                    url: c.url,
-                })
-                .collect(),
-            comment_count,
+        Some(match node.timeline_items {
+            Some(timeline) => {
+                pr_detail(body_html, node.comment_total, timeline, node.review_threads)
+            }
+            None => issue_detail(body_html, node.comments),
         })
     })
 }
@@ -939,7 +1168,12 @@ pub async fn item_detail(
 ) -> Result<ItemDetail, AppError> {
     let body = serde_json::json!({
         "query": DETAIL_QUERY,
-        "variables": { "id": id, "comments": DETAIL_COMMENTS },
+        "variables": {
+            "id": id,
+            "comments": DETAIL_COMMENTS,
+            "threads": DETAIL_THREADS,
+            "threadComments": DETAIL_THREAD_COMMENTS,
+        },
     });
     parse_detail(&post(client, token, &body).await?)
 }
@@ -1314,9 +1548,97 @@ mod tests {
         let detail = parse_detail(body).unwrap();
         assert_eq!(detail.body_html, "<p>Hi</p>");
         assert_eq!(detail.comment_count, 31);
+        assert_eq!(detail.review_count, 0);
+        // 3 nodes were fetched (one of them null), so 28 earlier ones are not shown.
+        assert_eq!(detail.omitted_count, 28);
         assert_eq!(detail.comments.len(), 2);
         assert_eq!(detail.comments[0].author.as_ref().unwrap().login, "a");
+        assert!(detail.comments[0].review_state.is_none());
         assert!(detail.comments[1].author.is_none());
+    }
+
+    #[test]
+    fn parses_pr_detail_with_reviews_and_threads() {
+        let author = |login: &str| format!(r#"{{"login":"{login}","avatarUrl":null}}"#);
+        let thread_comment = |login: &str, review: &str, n: u32| {
+            format!(
+                r#"{{"author":{},"bodyHTML":"<p>t{n}</p>","createdAt":"2026-12-0{n}T00:00:00Z","url":"u{n}","pullRequestReview":{{"id":"{review}"}}}}"#,
+                author(login)
+            )
+        };
+        let body = format!(
+            r#"{{"data":{{"node":{{
+              "bodyHTML":"<p>PR</p>",
+              "commentTotal":{{"totalCount":1}},
+              "timelineItems":{{"filteredCount":6,"nodes":[
+                {{"__typename":"PullRequestReview","id":"R1","author":{bot},"bodyHTML":"<p>Overview</p>","state":"COMMENTED","submittedAt":"2026-12-01T00:00:01Z","createdAt":"2026-12-01T00:00:00Z","url":"r1"}},
+                {{"__typename":"IssueComment","author":{me},"bodyHTML":"<p>Thanks</p>","createdAt":"2026-12-02T00:00:00Z","url":"c1"}},
+                {{"__typename":"PullRequestReview","id":"R2","author":{rev},"bodyHTML":"","state":"CHANGES_REQUESTED","submittedAt":"2026-12-03T00:00:00Z","createdAt":"2026-12-03T00:00:00Z","url":"r2"}},
+                {{"__typename":"PullRequestReview","id":"R3","author":{rev},"bodyHTML":"","state":"COMMENTED","submittedAt":"2026-12-04T00:00:00Z","createdAt":"2026-12-04T00:00:00Z","url":"r3"}},
+                {{"__typename":"PullRequestReview","id":"R4","author":{me},"bodyHTML":"","state":"PENDING","submittedAt":null,"createdAt":"2026-12-05T00:00:00Z","url":"r4"}},
+                null
+              ]}},
+              "reviewThreads":{{"nodes":[
+                {{"path":"src/a.rs","line":10,"isResolved":true,"isOutdated":false,"comments":{{"nodes":[{t1},{t2}]}}}},
+                {{"path":"src/b.rs","line":null,"isResolved":false,"isOutdated":true,"comments":{{"nodes":[{t3}]}}}},
+                {{"path":"src/c.rs","line":3,"isResolved":false,"isOutdated":false,"comments":{{"nodes":[{t4},{t5}]}}}}
+              ]}}
+            }}}}}}"#,
+            bot = author("bot"),
+            me = author("me"),
+            rev = author("rev"),
+            t1 = thread_comment("bot", "R1", 1),
+            // A reply creates a review of its own, which the timeline leaves out.
+            t2 = thread_comment("me", "R-reply", 2),
+            t3 = thread_comment("rev", "R2", 3),
+            // Started in a review older than the fetched ones; the reply's review is not fetched either.
+            t4 = thread_comment("rev", "R-old", 4),
+            t5 = thread_comment("me", "R-reply-2", 5),
+        );
+        let detail = parse_detail(&body).unwrap();
+        assert_eq!(detail.body_html, "<p>PR</p>");
+        assert_eq!(detail.comment_count, 1);
+        assert_eq!(detail.review_count, 5);
+        assert_eq!(detail.omitted_count, 0);
+
+        // The pending review and the empty COMMENTED review without threads are left out.
+        let urls: Vec<&str> = detail.comments.iter().map(|c| c.url.as_str()).collect();
+        assert_eq!(urls, ["r1", "c1", "r2"]);
+
+        let overview = &detail.comments[0];
+        assert_eq!(overview.review_state.as_deref(), Some("COMMENTED"));
+        // Reviews use the time they were submitted.
+        assert_eq!(overview.created_at, "2026-12-01T00:00:01Z");
+        assert_eq!(overview.threads.len(), 1);
+        let thread = &overview.threads[0];
+        assert_eq!((thread.path.as_str(), thread.line), ("src/a.rs", Some(10)));
+        assert!(thread.is_resolved);
+        // The reply stays in the thread it answers.
+        let bodies: Vec<&str> = thread
+            .comments
+            .iter()
+            .map(|c| c.body_html.as_str())
+            .collect();
+        assert_eq!(bodies, ["<p>t1</p>", "<p>t2</p>"]);
+
+        assert!(detail.comments[1].review_state.is_none());
+        assert!(detail.comments[1].threads.is_empty());
+
+        let changes = &detail.comments[2];
+        assert_eq!(changes.review_state.as_deref(), Some("CHANGES_REQUESTED"));
+        assert_eq!(changes.threads.len(), 1);
+        assert_eq!(changes.threads[0].line, None);
+        assert!(changes.threads[0].is_outdated);
+    }
+
+    #[test]
+    fn counts_pr_entries_not_fetched() {
+        let body = r#"{"data":{"node":{"bodyHTML":"","commentTotal":{"totalCount":40},"timelineItems":{"filteredCount":45,"nodes":[{"__typename":"IssueComment","author":null,"bodyHTML":"<p>c</p>","createdAt":"2026-12-01T00:00:00Z","url":"c"}]},"reviewThreads":{"nodes":[]}}}}"#;
+        let detail = parse_detail(body).unwrap();
+        assert_eq!(detail.comment_count, 40);
+        assert_eq!(detail.review_count, 5);
+        assert_eq!(detail.omitted_count, 44);
+        assert_eq!(detail.comments.len(), 1);
     }
 
     #[test]

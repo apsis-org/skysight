@@ -5,6 +5,7 @@ import {
   type ItemDetail_Serialize as ItemDetail,
   type Item_Serialize as Item,
   type Person_Serialize as Person,
+  type ReviewThread_Serialize as ReviewThread,
   commands,
 } from "../bindings";
 import { errorMessage } from "../lib/errorMessage";
@@ -14,7 +15,14 @@ import { relativeAgo } from "../lib/relativeTime";
 import { Avatar } from "./Avatar";
 import { ChipOverflow } from "./ChipOverflow";
 import { CloseIcon, ExternalIcon, StateIcon } from "./Icons";
-import { checksChips, personChips, reviewerChips, linkedChips, statusChips } from "./ItemRow";
+import {
+  REVIEWER_STATE_LABEL,
+  checksChips,
+  personChips,
+  reviewerChips,
+  linkedChips,
+  statusChips,
+} from "./ItemRow";
 import { LabelList } from "./LabelList";
 
 /** Number of fetched details to keep, so moving between rows doesn't refetch (memory only). */
@@ -76,9 +84,53 @@ function Markdown({ html }: { html: string }) {
   return <div className="markdown" dangerouslySetInnerHTML={{ __html: safe }} />;
 }
 
+/** Review results marked next to the time. A plain "Commented" review needs no mark: "reviewed" says it. */
+const MARKED_REVIEW_STATES = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
+
 /**
- * One entry in the conversation (body or comment). Avatar on the left, joined by the conversation's vertical line.
+ * An inline review thread: the file and line it is on, then the comment that started it and its replies.
+ * Resolved threads start collapsed, as on GitHub.
+ */
+function Thread({ thread, now }: { thread: ReviewThread; now: Date }) {
+  const location = thread.line === null ? thread.path : `${thread.path}:${thread.line}`;
+  return (
+    <details className="detail-review-thread" open={!thread.isResolved}>
+      <summary className="detail-review-thread-summary">
+        <code className="detail-review-thread-path">{location}</code>
+        {(thread.isOutdated || thread.isResolved) && (
+          <span className="detail-review-thread-tags">
+            {thread.isOutdated && <span className="detail-review-thread-tag">Outdated</span>}
+            {thread.isResolved && <span className="detail-review-thread-tag">Resolved</span>}
+          </span>
+        )}
+      </summary>
+      {thread.comments.map((comment) => {
+        const login = comment.author?.login ?? "ghost";
+        return (
+          <div className="detail-review-comment" key={comment.url}>
+            <header className="detail-review-comment-header">
+              <Avatar login={login} url={comment.author?.avatarUrl ?? null} />
+              <span className="detail-post-author">{login}</span>
+              <time
+                className="detail-post-time"
+                dateTime={comment.createdAt}
+                title={comment.createdAt}
+              >
+                {relativeAgo(comment.createdAt, now)}
+              </time>
+            </header>
+            <Markdown html={comment.bodyHtml} />
+          </div>
+        );
+      })}
+    </details>
+  );
+}
+
+/**
+ * One entry in the conversation (body, comment, or PR review). Avatar on the left, joined by the conversation's vertical line.
  * The body (`isDescription`) gets a slightly lighter surface to set it apart from comments.
+ * A review (`reviewState`) shows its result and, below its message, the inline threads it started.
  */
 function Post({
   author,
@@ -86,14 +138,21 @@ function Post({
   html,
   now,
   isDescription = false,
+  reviewState = null,
+  threads = [],
 }: {
   author: Person | null;
   createdAt: string;
   html: string;
   now: Date;
   isDescription?: boolean;
+  reviewState?: string | null;
+  threads?: readonly ReviewThread[];
 }) {
   const login = author?.login ?? "ghost";
+  const action = isDescription ? "opened" : reviewState ? "reviewed" : "commented";
+  // A review may have no message (e.g. an approval, or only inline comments).
+  const showBody = !reviewState || html.trim() !== "";
   return (
     <article className={`detail-post${isDescription ? " detail-post-description" : ""}`}>
       <span className="detail-post-avatar">
@@ -102,15 +161,29 @@ function Post({
       <div className="detail-post-card">
         <header className="detail-post-header">
           <span className="detail-post-author">{login}</span>
-          <span className="detail-post-action">{isDescription ? "opened" : "commented"}</span>
+          <span className="detail-post-action">{action}</span>
           <time className="detail-post-time" dateTime={createdAt} title={createdAt}>
             {relativeAgo(createdAt, now)}
           </time>
           {isDescription && <span className="detail-post-kind">Description</span>}
+          {reviewState && MARKED_REVIEW_STATES.has(reviewState) && (
+            <span className={`detail-post-kind review-${reviewState.toLowerCase()}`}>
+              {REVIEWER_STATE_LABEL[reviewState] ?? reviewState}
+            </span>
+          )}
         </header>
-        <div className="detail-post-body">
-          <Markdown html={html} />
-        </div>
+        {showBody && (
+          <div className="detail-post-body">
+            <Markdown html={html} />
+          </div>
+        )}
+        {threads.length > 0 && (
+          <div className="detail-review-threads">
+            {threads.map((thread) => (
+              <Thread key={thread.comments[0]?.url ?? thread.path} thread={thread} now={now} />
+            ))}
+          </div>
+        )}
       </div>
     </article>
   );
@@ -199,7 +272,15 @@ export function DetailPanel({
   const checks = checksChips(item);
   const comments: readonly Comment[] = detail?.comments ?? [];
   const commentCount = detail?.commentCount ?? item.commentCount;
-  const olderComments = detail ? detail.commentCount - comments.length : 0;
+  const reviewCount = detail?.reviewCount ?? 0;
+  const omitted = detail?.omittedCount ?? 0;
+  const omittedKind = item.isPullRequest
+    ? omitted === 1
+      ? "comment or review"
+      : "comments and reviews"
+    : omitted === 1
+      ? "comment"
+      : "comments";
   const tone = linkedTone(item, item.isPullRequest);
   const author = item.author?.login ?? "ghost";
   const hasChanges = item.additions !== null || item.deletions !== null;
@@ -330,6 +411,12 @@ export function DetailPanel({
               Conversation
               <span className="detail-thread-count">
                 {commentCount} {commentCount === 1 ? "comment" : "comments"}
+                {reviewCount > 0 && (
+                  <>
+                    {" · "}
+                    {reviewCount} {reviewCount === 1 ? "review" : "reviews"}
+                  </>
+                )}
               </span>
             </h3>
             {error ? (
@@ -347,10 +434,9 @@ export function DetailPanel({
                   now={now}
                   isDescription
                 />
-                {olderComments > 0 && (
+                {omitted > 0 && (
                   <p className="detail-older">
-                    {olderComments} earlier {olderComments === 1 ? "comment" : "comments"} not
-                    shown. <a href={item.url}>Open in GitHub</a>
+                    {omitted} earlier {omittedKind} not shown. <a href={item.url}>Open in GitHub</a>
                   </p>
                 )}
                 {comments.map((comment) => (
@@ -360,6 +446,8 @@ export function DetailPanel({
                     createdAt={comment.createdAt}
                     html={comment.bodyHtml}
                     now={now}
+                    reviewState={comment.reviewState}
+                    threads={comment.threads}
                   />
                 ))}
               </div>
