@@ -12,8 +12,22 @@ permissions:
 jobs:
   release-please:
     runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
       # Opens or updates the release PR (version bump + CHANGELOG.md) from Conventional Commits,
       # and creates the tag and GitHub Release when that PR is merged.
       # Settings live in release-please-config.json and .release-please-manifest.json.
       - uses: googleapis/release-please-action@v5
+        id: release
+
+  # When the release PR was merged and a release was created, build the app and put it on sale (see build-dmg.yml).
+  build-dmg:
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    uses: ./.github/workflows/build-dmg.yml
+    with:
+      tag: ${{ needs.release-please.outputs.tag_name }}
+    # The called workflow can't read the secrets of its `release` environment without this.
+    secrets: inherit
