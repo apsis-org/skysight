@@ -413,6 +413,7 @@ const status: Status = {
   totalCost: 129,
   pollIntervalMinutes: 5,
   slowedDown: false,
+  updateReady: null,
 };
 
 type Args = Record<string, unknown> | undefined;
@@ -430,6 +431,7 @@ function handle(cmd: string, args: Args): unknown {
       return REPOS[String(args?.owner)] ?? [];
     case "refresh":
     case "open_url":
+    case "restart_app":
       return null;
     case "save_selection": {
       const section = sections.find((s) => s.id === args?.owner);

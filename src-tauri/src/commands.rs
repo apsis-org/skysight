@@ -143,6 +143,13 @@ pub fn open_url(app: AppHandle, url: String) -> Result<(), AppError> {
         .map_err(|e| AppError::Unexpected(e.to_string()))
 }
 
+/// Restarts the app to switch to the update installed in the background (`Status::update_ready`).
+#[tauri::command]
+#[specta::specta]
+pub fn restart_app(app: AppHandle) {
+    app.request_restart();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -5,6 +5,7 @@ mod config;
 mod error;
 mod github;
 mod poller;
+mod updater;
 
 use std::sync::Arc;
 
@@ -30,6 +31,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::set_poll_interval,
             commands::get_status,
             commands::open_url,
+            commands::restart_app,
         ])
         .events(collect_events![
             poller::SectionUpdated,
@@ -56,16 +58,19 @@ pub fn run() {
 
     let engine = Arc::new(poller::Engine::new().expect("Failed to initialize the app"));
 
-    tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
-        .manage(Arc::clone(&engine))
+    let mut app = tauri::Builder::default().plugin(tauri_plugin_opener::init());
+    if updater::is_enabled() {
+        app = app.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    app.manage(Arc::clone(&engine))
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             builder.mount_events(app);
-            // Periodic fetching and config file watching. Closing the window quits the whole app.
+            // Periodic fetching, config file watching, and automatic updates. Closing the window quits the whole app.
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(Arc::clone(&engine).run(handle.clone()));
-            tauri::async_runtime::spawn(engine.watch_config(handle));
+            tauri::async_runtime::spawn(Arc::clone(&engine).watch_config(handle.clone()));
+            tauri::async_runtime::spawn(updater::run(handle, engine));
             Ok(())
         })
         .run(tauri::generate_context!())

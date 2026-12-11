@@ -20,7 +20,7 @@ use crate::error::AppError;
 use crate::github::{self, ItemDetail, ItemKind, RateLimit, RepoInfo, SearchPage, Viewer};
 
 /// How often to check whether a refresh is needed. Waking from sleep is also noticed at this interval.
-const TICK: Duration = Duration::from_secs(30);
+pub const TICK: Duration = Duration::from_secs(30);
 /// How often to check the config file for changes.
 const CONFIG_CHECK: Duration = Duration::from_secs(2);
 /// Retry interval while offline or not logged in.
@@ -68,6 +68,8 @@ pub struct Status {
     pub poll_interval_minutes: u32,
     /// Whether the auto-refresh interval is extended because the remaining rate limit is low.
     pub slowed_down: bool,
+    /// Version of an update that is installed and takes effect when the app is restarted.
+    pub update_ready: Option<String>,
 }
 
 /// Summary of a tab (account or org) (return value of `list_sections`).
@@ -118,7 +120,7 @@ fn effective_interval(
 
 /// Whether at least `interval` has passed since the last fetch. Compares wall-clock time, so time spent asleep counts too.
 /// Also refetches if the clock went backwards.
-fn is_due(last: Option<SystemTime>, now: SystemTime, interval: Duration) -> bool {
+pub fn is_due(last: Option<SystemTime>, now: SystemTime, interval: Duration) -> bool {
     match last {
         None => true,
         Some(last) => now
@@ -206,6 +208,7 @@ impl Engine {
             total_cost: 0,
             poll_interval_minutes: config.poll_interval_minutes,
             slowed_down: false,
+            update_ready: None,
         };
 
         Ok(Self {
@@ -260,6 +263,11 @@ impl Engine {
         if changed {
             let _ = StatusChanged.emit(app);
         }
+    }
+
+    /// Notifies the UI that an update is installed and takes effect when the app is restarted.
+    pub fn set_update_ready(&self, app: &AppHandle, version: String) {
+        self.update_status(app, |s| s.update_ready = Some(version));
     }
 
     pub fn list_sections(&self) -> Result<Vec<SectionSummary>, AppError> {
