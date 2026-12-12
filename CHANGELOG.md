@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.1.0](https://github.com/apsis-org/skysight/compare/v1.0.0...v1.1.0) (2026-12-12)
+
+
+### Features
+
+* Update purchased copies of the app automatically ([fcd2b6a](https://github.com/apsis-org/skysight/commit/fcd2b6ac1ffcadf7902eaba2ade5b4e04542f78b))
+
+
+### Bug Fixes
+
+* Show PR reviews and inline review threads in the detail panel ([b75d4fa](https://github.com/apsis-org/skysight/commit/b75d4fac4f899bd8a1b45954f1117d3c1d4d11eb))
+
 ## [1.0.0](https://github.com/apsis-org/skysight/compare/v0.1.0...v1.0.0) (2026-12-05)
 
 
