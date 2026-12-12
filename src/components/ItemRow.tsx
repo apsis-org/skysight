@@ -28,7 +28,7 @@ const REVIEW_SHORT_LABEL: Record<string, string> = {
 };
 
 /** Review result per reviewer. `null` means review requested (including re-requests). */
-const REVIEWER_STATE_LABEL: Record<string, string> = {
+export const REVIEWER_STATE_LABEL: Record<string, string> = {
   APPROVED: "Approved",
   CHANGES_REQUESTED: "Changes requested",
   COMMENTED: "Commented",

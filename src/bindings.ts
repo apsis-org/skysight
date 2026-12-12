@@ -64,27 +64,37 @@ export type AppError =
 /**  Anything else. */
 { kind: "unexpected"; message: string };
 
-/**  A conversation-tab comment. */
+/**  A conversation entry: a comment, or a PR review. */
 export type Comment = Comment_Serialize | Comment_Deserialize;
 
-/**  A conversation-tab comment. */
+/**  A conversation entry: a comment, or a PR review. */
 export type Comment_Deserialize = {
 	/**  `None` for deleted users. */
 	author?: Person_Deserialize | null,
-	/**  HTML rendered by GitHub from Markdown. */
+	/**  HTML rendered by GitHub from Markdown. May be empty for reviews (e.g. an approval without a message). */
 	bodyHtml: string,
+	/**  When it was posted (submitted, for reviews). */
 	createdAt: string,
 	url: string,
+	/**  Review result (`APPROVED` / `CHANGES_REQUESTED` / `COMMENTED` / `DISMISSED`). `None` for plain comments. */
+	reviewState?: string | null,
+	/**  Inline review threads started in this review (oldest first), replies included. Empty for plain comments. */
+	threads: ReviewThread_Deserialize[],
 };
 
-/**  A conversation-tab comment. */
+/**  A conversation entry: a comment, or a PR review. */
 export type Comment_Serialize = {
 	/**  `None` for deleted users. */
 	author: Person_Serialize | null,
-	/**  HTML rendered by GitHub from Markdown. */
+	/**  HTML rendered by GitHub from Markdown. May be empty for reviews (e.g. an approval without a message). */
 	bodyHtml: string,
+	/**  When it was posted (submitted, for reviews). */
 	createdAt: string,
 	url: string,
+	/**  Review result (`APPROVED` / `CHANGES_REQUESTED` / `COMMENTED` / `DISMISSED`). `None` for plain comments. */
+	reviewState: string | null,
+	/**  Inline review threads started in this review (oldest first), replies included. Empty for plain comments. */
+	threads: ReviewThread_Serialize[],
 };
 
 /**  Filters for which issues / PRs to fetch. When several are selected, items matching any of them are fetched. */
@@ -108,20 +118,28 @@ export type ItemDetail = ItemDetail_Serialize | ItemDetail_Deserialize;
 export type ItemDetail_Deserialize = {
 	/**  Body: HTML rendered by GitHub from Markdown (empty string if the body is empty). */
 	bodyHtml: string,
-	/**  Comments (oldest first): up to `DETAIL_COMMENTS` of the newest. */
+	/**  Conversation entries (oldest first): up to `DETAIL_COMMENTS` of the newest. Includes reviews for PRs. */
 	comments: Comment_Deserialize[],
-	/**  Total number of comments (including ones not included in `comments`). */
+	/**  Total number of comments posted in the conversation tab (reviews not included). */
 	commentCount: number,
+	/**  Total number of submitted reviews. Always 0 for issues. */
+	reviewCount: number,
+	/**  Number of earlier entries (comments and reviews) not included in `comments`. */
+	omittedCount: number,
 };
 
 /**  Issue / PR detail (shown in the detail panel). */
 export type ItemDetail_Serialize = {
 	/**  Body: HTML rendered by GitHub from Markdown (empty string if the body is empty). */
 	bodyHtml: string,
-	/**  Comments (oldest first): up to `DETAIL_COMMENTS` of the newest. */
+	/**  Conversation entries (oldest first): up to `DETAIL_COMMENTS` of the newest. Includes reviews for PRs. */
 	comments: Comment_Serialize[],
-	/**  Total number of comments (including ones not included in `comments`). */
+	/**  Total number of comments posted in the conversation tab (reviews not included). */
 	commentCount: number,
+	/**  Total number of submitted reviews. Always 0 for issues. */
+	reviewCount: number,
+	/**  Number of earlier entries (comments and reviews) not included in `comments`. */
+	omittedCount: number,
 };
 
 /**  List kind. */
@@ -276,6 +294,58 @@ export type RepoInfo = {
 	name: string,
 	isPrivate: boolean,
 	isArchived: boolean,
+};
+
+/**  One comment in an inline review thread. */
+export type ReviewComment = ReviewComment_Serialize | ReviewComment_Deserialize;
+
+/**  One comment in an inline review thread. */
+export type ReviewComment_Deserialize = {
+	/**  `None` for deleted users. */
+	author?: Person_Deserialize | null,
+	/**  HTML rendered by GitHub from Markdown. */
+	bodyHtml: string,
+	createdAt: string,
+	url: string,
+};
+
+/**  One comment in an inline review thread. */
+export type ReviewComment_Serialize = {
+	/**  `None` for deleted users. */
+	author: Person_Serialize | null,
+	/**  HTML rendered by GitHub from Markdown. */
+	bodyHtml: string,
+	createdAt: string,
+	url: string,
+};
+
+/**  An inline review thread on a line of the diff. */
+export type ReviewThread = ReviewThread_Serialize | ReviewThread_Deserialize;
+
+/**  An inline review thread on a line of the diff. */
+export type ReviewThread_Deserialize = {
+	/**  File path the thread is on. */
+	path: string,
+	/**  Line in the current diff. `None` when the line no longer exists (outdated) or the thread is on the whole file. */
+	line?: number | null,
+	isResolved: boolean,
+	/**  The code the thread was on has since changed. */
+	isOutdated: boolean,
+	/**  Comments (oldest first). The first one started the thread; the rest are replies. */
+	comments: ReviewComment_Deserialize[],
+};
+
+/**  An inline review thread on a line of the diff. */
+export type ReviewThread_Serialize = {
+	/**  File path the thread is on. */
+	path: string,
+	/**  Line in the current diff. `None` when the line no longer exists (outdated) or the thread is on the whole file. */
+	line: number | null,
+	isResolved: boolean,
+	/**  The code the thread was on has since changed. */
+	isOutdated: boolean,
+	/**  Comments (oldest first). The first one started the thread; the rest are replies. */
+	comments: ReviewComment_Serialize[],
 };
 
 /**  A PR reviewer. */
