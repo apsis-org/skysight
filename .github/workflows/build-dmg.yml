@@ -1,0 +1,162 @@
+name: Build DMG
+
+# Builds, signs, and notarizes the app that is sold on the website, and uploads it to the private Cloudflare R2 bucket:
+#   Skysight.dmg                           what the website's download button serves
+#   updates/latest.json, updates/*.tar.gz  what the app's automatic updates fetch
+#
+# This repository is public but the built app is for purchasers only, so never attach it to the release, upload it as
+# an artifact, or use a cache in this workflow. All of those can be read by others.
+#
+# Called by release-please.yml when a release is created: a release created with GITHUB_TOKEN
+# does not start other workflows, so this cannot listen for the `release` event instead.
+# Can also be run by hand from the Actions tab, e.g. after a failure.
+#
+# Needs these in the `release` environment:
+#   Variable: UPDATER_PUBKEY                  Public key that updates are verified with
+#   Secrets:  TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD  Private key that updates are signed with
+#             SKYSIGHT_UPDATE_KEY             Embedded in the app; must match UPDATE_KEY of the website's Worker
+#             APPLE_CERTIFICATE (base64 of the .p12), APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY
+#             APPLE_API_ISSUER, APPLE_API_KEY (key ID), APPLE_API_KEY_P8 (contents of the .p8)
+#             R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to build (e.g. v1.2.0)
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build. It replaces what is on sale, so choose the latest one (e.g. v1.2.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-dmg
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build, sign, notarize, and upload to R2
+    # Apple Silicon runner, so the app is for Apple Silicon Macs.
+    runs-on: macos-latest
+    environment: release
+    # Notarization usually takes minutes but has taken over an hour.
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+      # Installs the pnpm version from `packageManager` in package.json.
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      # rustup installs the toolchain pinned in rust-toolchain.toml.
+      - run: rustup toolchain install
+      - run: pnpm install --frozen-lockfile
+
+      - name: Prepare the config for the sold app
+        env:
+          UPDATER_PUBKEY: ${{ vars.UPDATER_PUBKEY }}
+        run: |
+          jq -n --arg pubkey "${UPDATER_PUBKEY:?}" '{
+            bundle: { createUpdaterArtifacts: true },
+            plugins: {
+              updater: {
+                endpoints: ["https://skysight.apsis-dx.com/updates/latest.json"],
+                pubkey: $pubkey,
+                requireSignedVersion: true
+              }
+            }
+          }' > "$RUNNER_TEMP/tauri.release.conf.json"
+
+      # Compiling runs third-party code (npm packages and crates), so it is a separate step without the signing secrets.
+      - name: Compile
+        env:
+          SKYSIGHT_UPDATE_KEY: ${{ secrets.SKYSIGHT_UPDATE_KEY }}
+        run: |
+          : "${SKYSIGHT_UPDATE_KEY:?}"
+          pnpm tauri build --no-bundle --config "$RUNNER_TEMP/tauri.release.conf.json"
+
+      # The log is public and Tauri prints the signing identity, which contains the developer's legal name and team ID.
+      - name: Hide the signing identity in the log
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          : "${APPLE_SIGNING_IDENTITY:?}"
+          name="${APPLE_SIGNING_IDENTITY#Developer ID Application: }"
+          team="${name##*\(}"
+          echo "::add-mask::${name% \(*}"
+          echo "::add-mask::${team%\)}"
+
+      - name: Write the notarization key
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          umask 077
+          printf '%s\n' "${APPLE_API_KEY_P8:?}" > "$RUNNER_TEMP/AuthKey.p8"
+
+      # Tauri signs and notarizes the .app, and signs the .dmg and the update.
+      - name: Bundle and sign
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_PATH: ${{ runner.temp }}/AuthKey.p8
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: pnpm tauri bundle --bundles app,dmg --config "$RUNNER_TEMP/tauri.release.conf.json"
+
+      # Tauri doesn't notarize the .dmg itself.
+      - name: Notarize the .dmg
+        env:
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+        run: |
+          dmg=$(ls src-tauri/target/release/bundle/dmg/*.dmg)
+          xcrun notarytool submit "$dmg" --wait \
+            --key "$RUNNER_TEMP/AuthKey.p8" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER"
+          xcrun stapler staple "$dmg"
+
+      - name: Check that macOS accepts the .dmg and the update
+        run: |
+          dmg=$(ls src-tauri/target/release/bundle/dmg/*.dmg)
+          spctl -a -t open --context context:primary-signature "$dmg"
+          xcrun stapler validate "$dmg"
+          mkdir "$RUNNER_TEMP/update"
+          tar -xzf src-tauri/target/release/bundle/macos/Skysight.app.tar.gz -C "$RUNNER_TEMP/update"
+          spctl -a -t exec "$RUNNER_TEMP/update/Skysight.app"
+          xcrun stapler validate "$RUNNER_TEMP/update/Skysight.app"
+
+      - name: Upload to R2
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        run: |
+          upload() {
+            aws s3 cp "$1" "s3://skysight-downloads/$2" --content-type "$3" --only-show-errors \
+              --endpoint-url "https://${R2_ACCOUNT_ID:?}.r2.cloudflarestorage.com"
+          }
+          bundle=src-tauri/target/release/bundle
+          version=$(jq -r .version src-tauri/tauri.conf.json)
+          update="updates/Skysight_$version.app.tar.gz"
+          jq -n --arg version "$version" --arg url "https://skysight.apsis-dx.com/$update" \
+            --rawfile signature "$bundle/macos/Skysight.app.tar.gz.sig" \
+            '{ version: $version, url: $url, signature: $signature }' > "$RUNNER_TEMP/latest.json"
+          upload "$bundle/macos/Skysight.app.tar.gz" "$update" application/gzip
+          upload "$(ls "$bundle"/dmg/*.dmg)" Skysight.dmg application/x-apple-diskimage
+          # Last, so the update is announced only after its files are in place.
+          upload "$RUNNER_TEMP/latest.json" updates/latest.json application/json

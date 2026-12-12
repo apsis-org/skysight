@@ -26,7 +26,7 @@ A macOS desktop app for viewing GitHub issues and PRs across multiple owners (us
 | Lint (Rust)                                | `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` |
 | Format (Rust)                              | `cargo fmt --manifest-path src-tauri/Cargo.toml`                                 |
 
-The built app is written to `src-tauri/target/release/bundle/macos/Skysight.app`. Copy it to `/Applications` to use it.
+The built app is written to `src-tauri/target/release/bundle/macos/Skysight.app`. Copy it to `/Applications` to use it. An app you build yourself doesn't check for updates; rebuild it to get a newer version.
 
 ## Configuration
 

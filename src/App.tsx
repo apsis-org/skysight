@@ -915,9 +915,11 @@ const POLL_INTERVAL_CHOICES = [5, 10, 15, 20, 30, 45, 60];
 function StatusBar({
   status,
   onPollIntervalChange,
+  onRestart,
 }: {
   status: Status;
   onPollIntervalChange: (minutes: number) => void;
+  onRestart: () => void;
 }) {
   // If the config file contains a value not among the choices (e.g. 7 minutes), keep it selectable too.
   const intervals = POLL_INTERVAL_CHOICES.includes(status.pollIntervalMinutes)
@@ -954,6 +956,16 @@ function StatusBar({
       )}
       {status.slowedDown && <span>Rate limit is low; auto-refresh is slowed down</span>}
       <span className="spacer" />
+      <span className="update-ready" role="status">
+        {status.updateReady && (
+          <>
+            Skysight {status.updateReady} is ready
+            <button type="button" onClick={onRestart}>
+              Restart to update
+            </button>
+          </>
+        )}
+      </span>
       <ShortcutsMenu />
       <label className="poll-interval" title={`Saved to ${status.configPath}`}>
         Auto-refresh every
@@ -1080,6 +1092,7 @@ export default function App() {
         <StatusBar
           status={sky.status}
           onPollIntervalChange={(minutes) => void sky.setPollInterval(minutes)}
+          onRestart={() => void commands.restartApp()}
         />
       )}
     </main>

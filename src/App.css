@@ -1957,6 +1957,36 @@ kbd {
   text-transform: uppercase;
 }
 
+/* Shown when an update is installed and waiting for a restart. The button uses the accent so it isn't missed. */
+.update-ready {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.update-ready:empty {
+  display: none;
+}
+
+.update-ready button {
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.update-ready button:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
 /*
  * Auto-refresh interval. A small select in the same typeface and size as the status bar text (not too prominent).
  * The arrow can't be drawn with a CSS background image (CSP blocks data: images), so a chevron icon is overlaid.

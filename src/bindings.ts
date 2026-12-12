@@ -35,6 +35,8 @@ export const commands = {
 	getStatus: (options?: InvokeOptions) => typedError<Status_Serialize, AppError>(__TAURI_INVOKE("get_status", undefined, options)),
 	/**  Opens a URL in the default browser. Only github.com URLs are allowed. */
 	openUrl: (url: string, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("open_url", { url }, options)),
+	/**  Restarts the app to switch to the update installed in the background (`Status::update_ready`). */
+	restartApp: (options?: InvokeOptions) => __TAURI_INVOKE<void>("restart_app", undefined, options),
 };
 
 /** Events */
@@ -501,6 +503,8 @@ export type Status_Deserialize = {
 	pollIntervalMinutes: number,
 	/**  Whether the auto-refresh interval is extended because the remaining rate limit is low. */
 	slowedDown: boolean,
+	/**  Version of an update that is installed and takes effect when the app is restarted. */
+	updateReady?: string | null,
 };
 
 /**  App-wide status (return value of `get_status`). */
@@ -520,6 +524,8 @@ export type Status_Serialize = {
 	pollIntervalMinutes: number,
 	/**  Whether the auto-refresh interval is extended because the remaining rate limit is low. */
 	slowedDown: boolean,
+	/**  Version of an update that is installed and takes effect when the app is restarted. */
+	updateReady: string | null,
 };
 
 /* Tauri Specta runtime */
