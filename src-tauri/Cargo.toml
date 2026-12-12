@@ -30,7 +30,7 @@ thiserror = "2.0.21"
 specta = { version = "=2.0.0-rc.28", features = ["derive"] }
 specta-typescript = "0.0.15"
 tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
-serde-saphyr = "2.2.0"
+serde-saphyr = "3.0.0"
 futures = "0.3.34"
 tokio = { version = "1", features = ["time", "sync"] }
 
