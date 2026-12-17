@@ -2,6 +2,7 @@ import type { Item_Serialize as Item } from "../bindings";
 import { checksInfo } from "./checks";
 import { type ColumnId, DEFAULT_ORDER } from "./columns";
 import { linkedRef } from "./linked";
+import { repoName } from "./repoTree";
 
 export type SortDirection = "asc" | "desc";
 
@@ -50,6 +51,9 @@ function sortKey(item: Item, column: ColumnId): SortKey {
     case "checks":
       // The first click (ascending) orders failing → running → passing. Rows without CI go last.
       return checksInfo(item.checks)?.rank ?? null;
+    case "repository":
+      // Compared by the name shown in the column (owner omitted).
+      return repoName(item.repository);
     case "title":
       return item.title;
     case "labels":

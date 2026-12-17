@@ -226,6 +226,14 @@ export function ItemRow({
             <ChipOverflow chips={checksChips(item)} />
           </span>
         );
+      case "repository": {
+        const name = repoName(item.repository);
+        return (
+          <span className={`cell cell-text${align(id)}${edge(id)}`} title={name}>
+            {name}
+          </span>
+        );
+      }
       case "title":
         return (
           <span className={`cell cell-title${edge(id)}`}>

@@ -216,9 +216,23 @@ function SectionPane({
   );
   // Decide from all rows in the section so columns don't appear or disappear with filtering.
   const showStatus = useMemo(() => items.some(hasStatus), [items]);
+  // Whether the list spans multiple repositories (All, or an owner spanning multiple repositories).
+  // When narrowed to a single repository, every row has the same name, so the Repository column is hidden.
+  const multiRepo =
+    activeFilter.kind === "all"
+      ? tree.reduce((sum, owner) => sum + owner.repos.length, 0) > 1
+      : activeFilter.kind === "owner" &&
+        (tree.find((owner) => owner.owner === activeFilter.owner)?.repos.length ?? 0) > 1;
   const columns = useMemo(
-    () => visibleColumns(showStatus, columnSettings.hidden, kind === "prs", columnSettings.order),
-    [showStatus, columnSettings.hidden, kind, columnSettings.order],
+    () =>
+      visibleColumns(
+        showStatus,
+        columnSettings.hidden,
+        kind === "prs",
+        columnSettings.order,
+        multiRepo,
+      ),
+    [showStatus, columnSettings.hidden, kind, columnSettings.order, multiRepo],
   );
   const columnIds = useMemo(() => columns.map((c) => c.id), [columns]);
   // Rows filtered by repository and title. Label options are collected from these rows.
@@ -268,12 +282,7 @@ function SectionPane({
   }, [filteredItems, activeFilters, sort, searchedNumber]);
   // While searching by number, unless narrowed to a single repository (All, or an owner spanning multiple repositories),
   // show the repository name before the title so the same number in different repositories can be told apart.
-  const showRepo =
-    searchedNumber !== null &&
-    (activeFilter.kind === "all"
-      ? tree.reduce((sum, owner) => sum + owner.repos.length, 0) > 1
-      : activeFilter.kind === "owner" &&
-        (tree.find((owner) => owner.owner === activeFilter.owner)?.repos.length ?? 0) > 1);
+  const showRepo = searchedNumber !== null && multiRepo;
   // When the typed number changes, select the first row (the one matching the typed number). Enter returns to the list; Enter again opens it.
   // If the list refreshes while the number stays the same, don't change the row reselected with j / k.
   // Update by comparing with the previous number during render rather than in an effect (React's recommendation; avoids an extra render).
