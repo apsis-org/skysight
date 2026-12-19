@@ -30,23 +30,29 @@ The built app is written to `src-tauri/target/release/bundle/macos/Skysight.app`
 
 ## Configuration
 
-The config file lives at `~/.config/skysight/config.yml`. You usually don't need to edit it by hand: choose repositories and filters from "Repositories" on each tab, and Skysight writes them to this file. Changes made by hand are reloaded automatically when you save.
+The config file lives at `~/.config/skysight/config.yml`. You usually don't need to edit it by hand: create and edit views in the app, and Skysight writes them to this file. Changes made by hand are reloaded automatically when you save.
 
-If the file doesn't exist on first launch, Skysight creates it, importing the `issuesSections` / `prSections` from `~/.config/gh-dash/config.yml` when that file exists. Config files in the older `sections` format are converted automatically.
+If the file doesn't exist on first launch, Skysight creates it, importing the `issuesSections` / `prSections` from `~/.config/gh-dash/config.yml` when that file exists. Config files from earlier versions are converted automatically: the repositories and conditions you had chosen become the first view of each tab. Earlier versions of Skysight can't read the converted file.
 
 ```yaml
 pollIntervalMinutes: 5 # Auto-refresh interval in minutes (5, 10, 15, 20, 30, 45, or 60)
-maxItemsPerQuery: 100 # Maximum items fetched per query (1–100)
 # ghPath: /opt/homebrew/bin/gh   # Path to gh (defaults to /opt/homebrew/bin/gh, then /usr/local/bin/gh)
 
 owners:
   - owner: novaworks-team # Account or org login
-    repos: [studio, api] # Repository names, without the owner
-    conditions: [author, reviewRequested]
+    issues: # Views shown under Issues
+      - name: Assigned bugs
+        allRepos: true # Every repository, including ones added later
+        conditions: [assignee]
+        labels: [bug]
+    prs: # Views shown under PRs
+      - name: Created by me
+        repos: [studio, api] # Repository names, without the owner
+        conditions: [author]
+      - name: To review
+        repos: [studio, api]
+        conditions: [reviewRequested]
     repoOrder: [novaworks-team/api, novaworks-team/studio] # Sidebar order (others follow by name)
-  - owner: Coralworks-Dev
-    allRepos: true # Every repository, including ones added later
-    conditions: [all]
 
 hiddenOwners: [hidden-org-example] # Owners with no tab; they are not fetched
 ```
@@ -58,7 +64,23 @@ hiddenOwners: [hidden-org-example] # Owners with no tab; they are not fetched
 | `all`             | Every open item (other conditions are ignored when selected) |
 | `author`          | Items you created                                            |
 | `assignee`        | Items assigned to you                                        |
-| `reviewRequested` | PRs that request your review                                 |
+| `reviewRequested` | PRs that request your review (`prs` only)                    |
+
+A view can be narrowed down further with these optional fields. An item must match every field you set, with any one of its values. Upper and lower case are treated the same.
+
+| Field                     | Matches                                            |
+| ------------------------- | -------------------------------------------------- |
+| `labels`                  | Label names                                        |
+| `authors`, `assignees`    | Logins                                             |
+| `reviewers` (`prs` only)  | Logins or team names                               |
+| `projects` (issues only)  | Project names                                      |
+| `noProject` (issues only) | `true` to also match issues that are in no project |
+
+## Views and API usage
+
+Each tab has its own views for issues and for PRs. Click a view to switch to it, click the one being shown to edit or delete it, and click `+` to add one.
+
+API usage depends on the number of different searches, not on the number of views: views with the same repositories and conditions share one search, and the fields that narrow a view down are applied inside the app. Every 100 results cost 4 points for issues and 6 points for PRs, out of GitHub's limit of 5,000 points per hour. A search returns at most 1,000 results, the most recently updated first; Skysight tells you when a view may be missing older ones.
 
 ## Keyboard shortcuts
 
