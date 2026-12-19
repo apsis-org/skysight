@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { SectionSummary_Serialize as SectionSummary } from "../bindings";
+import { isConfigured } from "../lib/views";
 import { EyeIcon } from "./Icons";
 
 /**
@@ -70,7 +71,7 @@ export function TabMenu({
                 onChange={() => onToggle(section.id, !section.hidden)}
               />
               {section.title}
-              {!section.selection && <span className="menu-hint">Not set up</span>}
+              {!isConfigured(section) && <span className="menu-hint">Not set up</span>}
             </label>
           ))}
         </div>

@@ -10,12 +10,7 @@ import {
   parseWidths,
   parseWrapped,
 } from "../lib/columns";
-import {
-  type ColumnFilters,
-  type FilterColumn,
-  parseFilters,
-  serializeFilters,
-} from "../lib/columnFilter";
+import type { ColumnFilters, FilterColumn } from "../lib/columnFilter";
 import { type SortState, nextSort, parseSort } from "../lib/sort";
 import { readStorage as read, writeStorage as write } from "../lib/storage";
 
@@ -29,8 +24,6 @@ const HIDDEN_KEY = "skysight.hiddenColumns";
 const ORDER_KEY = "skysight.columnOrder";
 const SORT_KEY = "skysight.sort";
 const WRAPPED_KEY = "skysight.wrappedColumns";
-/** Column filters (labels, author, assignees, reviewers). Not stored before per-tab storage, so there is no global setting. */
-const FILTERS_KEY = "skysight.columnFilters";
 
 /** Storage key for each tab (owner). */
 function keyOf(key: string, owner: string): string {
@@ -38,8 +31,9 @@ function keyOf(key: string, owner: string): string {
 }
 
 /**
- * Column widths, hidden columns, wrapped columns, order, row sort, and column filters. Stored per tab (`owner`)
+ * Column widths, hidden columns, wrapped columns, order, and row sort. Stored per tab (`owner`)
  * and persisted across launches. Issues and PRs share the same settings.
+ * Column filters are temporary: they are not stored, and the list is remounted when the view changes, which clears them.
  */
 export function useColumnSettings(owner: string) {
   /** This tab's settings. If none yet, the global settings from before per-tab storage. */
@@ -52,9 +46,7 @@ export function useColumnSettings(owner: string) {
   );
   const [order, setOrder] = useState<readonly ColumnId[]>(() => parseOrder(load(ORDER_KEY)));
   const [sort, setSort] = useState<SortState>(() => parseSort(load(SORT_KEY)));
-  const [filters, setFilters] = useState<ColumnFilters>(() =>
-    parseFilters(read(keyOf(FILTERS_KEY, owner))),
-  );
+  const [filters, setFilters] = useState<ColumnFilters>({});
 
   /** Change the width. Pass `persist` false mid-drag and save only on release. */
   const setWidth = useCallback(
@@ -140,16 +132,9 @@ export function useColumnSettings(owner: string) {
   );
 
   /** Change the filter for column `column`. */
-  const setFilter = useCallback(
-    (column: FilterColumn, selected: ReadonlySet<string>) => {
-      setFilters((prev) => {
-        const next = { ...prev, [column]: selected };
-        write(keyOf(FILTERS_KEY, owner), serializeFilters(next));
-        return next;
-      });
-    },
-    [owner],
-  );
+  const setFilter = useCallback((column: FilterColumn, selected: ReadonlySet<string>) => {
+    setFilters((prev) => ({ ...prev, [column]: selected }));
+  }, []);
 
   return {
     widths,

@@ -1,35 +1,24 @@
-//! Keeps the latest fetch results in memory only. Nothing is written to disk.
+//! Keeps the latest search results in memory only. Nothing is written to disk.
+//!
+//! Results are kept per search (the query string), not per view, so views that need the same search share its result.
 
-use std::collections::HashMap;
-use std::sync::Mutex;
-
-use serde::Serialize;
-use specta::Type;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use crate::error::AppError;
-use crate::github::{Item, ItemKind};
+use crate::github::{Item, SearchResult};
 
 /// Tab ID: the login name of the account or org.
 pub type SectionId = String;
 
-/// Issue / PR list for a tab (account or org) passed to the frontend.
-#[derive(Debug, Clone, PartialEq, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct SectionData {
-    pub section_id: SectionId,
-    pub title: String,
-    pub kind: ItemKind,
-    /// The query actually searched (with `is:issue` / `is:pr` added).
-    pub queries: Vec<String>,
-    /// Order of repositories in the sidebar (the config file's `repoOrder`).
-    pub repo_order: Vec<String>,
-    /// Deduplicated and sorted by most recently updated.
-    pub items: Vec<Item>,
-    /// Count label, e.g. `42`, `100 / 305`, `100+`.
-    pub count_label: String,
-    /// Error when some or all queries failed. Even on failure, what was fetched plus the previous results stay in `items`.
+/// Latest result of one search.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredSearch {
+    /// What the last successful fetch found. `None` if it has never succeeded.
+    pub result: Option<Arc<SearchResult>>,
+    /// Error from the last fetch. `result` then still holds what was found before.
     pub error: Option<AppError>,
-    /// When it was fetched (UNIX time in milliseconds).
+    /// When the last fetch started (UNIX time in milliseconds).
     pub fetched_at: f64,
 }
 
@@ -43,70 +32,67 @@ fn fingerprint(items: &[Item]) -> Vec<(&str, &str)> {
     pairs
 }
 
-/// Whether there is a change to notify the frontend of. Besides rows added, removed or updated, a changed count label or error also counts as a change.
-pub fn has_changed(old: Option<&SectionData>, new: &SectionData) -> bool {
+/// Whether there is a change to notify the frontend of. Besides rows added, removed or updated, a changed total count or error also counts as a change.
+fn has_changed(old: Option<&StoredSearch>, new: &StoredSearch) -> bool {
     let Some(old) = old else {
         return true;
     };
-    fingerprint(&old.items) != fingerprint(&new.items)
-        || old.count_label != new.count_label
-        || old.error != new.error
-        || old.title != new.title
+    if old.error != new.error {
+        return true;
+    }
+    match (&old.result, &new.result) {
+        (Some(old), Some(new)) => {
+            !Arc::ptr_eq(old, new)
+                && (old.total_count != new.total_count
+                    || old.truncated != new.truncated
+                    || fingerprint(&old.items) != fingerprint(&new.items))
+        }
+        (None, None) => false,
+        _ => true,
+    }
 }
 
-/// Latest results per tab and kind.
+/// Latest result per search.
 #[derive(Default)]
 pub struct Cache {
-    entries: Mutex<HashMap<(SectionId, ItemKind), SectionData>>,
+    entries: Mutex<HashMap<String, Arc<StoredSearch>>>,
 }
 
 impl Cache {
-    pub fn get(&self, id: &str, kind: ItemKind) -> Option<SectionData> {
-        self.entries
-            .lock()
-            .ok()?
-            .get(&(id.to_string(), kind))
-            .cloned()
-    }
-
-    /// Returns only the count label and error (for the tab, without cloning the whole list).
-    pub fn summary(&self, id: &str, kind: ItemKind) -> Option<(String, Option<AppError>)> {
-        let entries = self.entries.lock().ok()?;
-        let data = entries.get(&(id.to_string(), kind))?;
-        Some((data.count_label.clone(), data.error.clone()))
+    pub fn get(&self, query: &str) -> Option<Arc<StoredSearch>> {
+        self.entries.lock().ok()?.get(query).cloned()
     }
 
     /// Stores a result. Returns `true` if there is a change to notify the frontend of.
-    pub fn put(&self, data: SectionData) -> bool {
+    pub fn put(&self, query: &str, search: Arc<StoredSearch>) -> bool {
         let Ok(mut entries) = self.entries.lock() else {
             return false;
         };
-        let key = (data.section_id.clone(), data.kind);
-        let changed = has_changed(entries.get(&key), &data);
-        entries.insert(key, data);
+        let changed = has_changed(entries.get(query).map(Arc::as_ref), &search);
+        entries.insert(query.to_string(), search);
         changed
     }
 
-    /// Discards everything (when the config file was reloaded and its contents changed).
+    /// Discards everything (when the account used to connect may have changed).
     pub fn clear(&self) {
         if let Ok(mut entries) = self.entries.lock() {
             entries.clear();
         }
     }
 
-    /// Discards one tab's results (when the repositories or filters to fetch were changed).
-    pub fn remove(&self, id: &str) {
+    /// Discards the results of searches that no view needs anymore.
+    pub fn retain(&self, in_use: &HashSet<&str>) {
         if let Ok(mut entries) = self.entries.lock() {
-            entries.retain(|(entry_id, _), _| entry_id != id);
+            entries.retain(|query, _| in_use.contains(query.as_str()));
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
-    fn item(id: &str, updated_at: &str) -> Item {
+    pub fn item(id: &str, updated_at: &str) -> Item {
         Item {
             id: id.into(),
             number: 1,
@@ -136,18 +122,20 @@ mod tests {
         }
     }
 
-    fn data(items: Vec<Item>) -> SectionData {
-        SectionData {
-            section_id: "Coralworks-Dev".into(),
-            title: "Coralworks-Dev".into(),
-            kind: ItemKind::Issues,
-            queries: vec!["is:issue is:open".into()],
-            repo_order: Vec::new(),
-            count_label: items.len().to_string(),
-            items,
+    pub fn stored(total_count: u32, items: Vec<Item>) -> StoredSearch {
+        StoredSearch {
+            result: Some(Arc::new(SearchResult {
+                total_count,
+                truncated: total_count as usize > items.len(),
+                items,
+            })),
             error: None,
             fetched_at: 0.0,
         }
+    }
+
+    fn data(items: Vec<Item>) -> StoredSearch {
+        stored(items.len() as u32, items)
     }
 
     #[test]
@@ -158,24 +146,28 @@ mod tests {
     #[test]
     fn same_ids_and_updated_at_is_not_a_change() {
         let old = data(vec![item("a", "1"), item("b", "2")]);
-        let mut new = data(vec![item("b", "2"), item("a", "1")]);
+        let mut commented = item("b", "2");
+        commented.comment_count = 3;
+        let mut new = data(vec![commented, item("a", "1")]);
         // Different order, fetch time, or values other than `updatedAt` still mean "no change".
         new.fetched_at = 100.0;
-        new.items[0].comment_count = 3;
         assert!(!has_changed(Some(&old), &new));
     }
 
     #[test]
     fn detects_added_removed_and_updated_items() {
         let old = data(vec![item("a", "1"), item("b", "2")]);
+        for items in [
+            vec![item("a", "1"), item("b", "2"), item("c", "3")],
+            vec![item("a", "1")],
+            vec![item("a", "1"), item("b", "9")],
+        ] {
+            assert!(has_changed(Some(&old), &data(items)));
+        }
+        // The total count is shown when not everything could be fetched.
         assert!(has_changed(
-            Some(&old),
-            &data(vec![item("a", "1"), item("b", "2"), item("c", "3")])
-        ));
-        assert!(has_changed(Some(&old), &data(vec![item("a", "1")])));
-        assert!(has_changed(
-            Some(&old),
-            &data(vec![item("a", "1"), item("b", "9")])
+            Some(&stored(1200, vec![item("a", "1")])),
+            &stored(1201, vec![item("a", "1")])
         ));
     }
 
@@ -189,17 +181,19 @@ mod tests {
     }
 
     #[test]
-    fn put_reports_changes() {
+    fn put_reports_changes_and_retain_drops_unused() {
         let cache = Cache::default();
-        assert!(cache.put(data(vec![item("a", "1")])));
-        assert!(!cache.put(data(vec![item("a", "1")])));
-        assert!(cache.put(data(vec![item("a", "2")])));
-        cache.remove("other");
-        assert!(cache.get("Coralworks-Dev", ItemKind::Issues).is_some());
-        cache.remove("Coralworks-Dev");
-        assert_eq!(cache.get("Coralworks-Dev", ItemKind::Issues), None);
-        assert!(cache.put(data(vec![item("a", "2")])));
+        let put = |query: &str, updated_at: &str| {
+            cache.put(query, Arc::new(data(vec![item("a", updated_at)])))
+        };
+        assert!(put("x", "1"));
+        assert!(!put("x", "1"));
+        assert!(put("x", "2"));
+        assert!(put("y", "1"));
+        cache.retain(&HashSet::from(["x", "z"]));
+        assert!(cache.get("x").is_some());
+        assert!(cache.get("y").is_none());
         cache.clear();
-        assert_eq!(cache.get("Coralworks-Dev", ItemKind::Issues), None);
+        assert!(cache.get("x").is_none());
     }
 }

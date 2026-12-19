@@ -21,7 +21,7 @@ pub enum AppError {
     #[error("Config file error: {0}")]
     Config(String),
     /// There is no fetch setting for the given tab (account or org), e.g. it disappeared after the config file was reloaded.
-    #[error("No repositories selected to fetch: {0}")]
+    #[error("Nothing is set up to fetch: {0}")]
     SectionNotFound(String),
     /// Tried to open a URL that is not allowed.
     #[error("URL cannot be opened: {0}")]

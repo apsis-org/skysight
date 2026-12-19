@@ -6,10 +6,10 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
-	/**  List of tabs (your account and the orgs you belong to): ID, repositories and filters to fetch, and counts. */
+	/**  List of tabs (your account and the orgs you belong to): ID, and its views with their counts. */
 	listSections: (options?: InvokeOptions) => typedError<SectionSummary_Serialize[], AppError>(__TAURI_INVOKE("list_sections", undefined, options)),
-	/**  Issue / PR list for a tab. Returns it from the cache if already fetched, otherwise fetches it. */
-	getSection: (id: string, kind: ItemKind, options?: InvokeOptions) => typedError<SectionData_Serialize, AppError>(__TAURI_INVOKE("get_section", { id, kind }, options)),
+	/**  Issue / PR list of a view. Built from the cache if its searches were already fetched, otherwise fetches them. */
+	getSection: (id: string, kind: ItemKind, view: string, options?: InvokeOptions) => typedError<SectionData_Serialize, AppError>(__TAURI_INVOKE("get_section", { id, kind, view }, options)),
 	/**  Refetches the given tab (or all tabs if omitted). Results are notified via `section-updated`. */
 	refresh: (id: string | null, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("refresh", { id }, options)),
 	/**  List of the owner's repositories (shown in the screen for choosing repositories to fetch). */
@@ -17,13 +17,22 @@ export const commands = {
 	/**  Body and comments of one issue / PR (shown in the detail panel). `id` is the row's `id` in the list (GraphQL node ID). */
 	getItemDetail: (id: string, options?: InvokeOptions) => typedError<ItemDetail_Serialize, AppError>(__TAURI_INVOKE("get_item_detail", { id }, options)),
 	/**
-	 *  Saves the repositories and filters to fetch to the config file and starts fetching that tab (`None` stops fetching).
-	 *  Returns without waiting for the fetch to finish; results are notified via `section-updated`.
+	 *  Sets up a tab that has no views yet: makes its first issue view and PR view from the chosen repositories and filters,
+	 *  saves them to the config file, and starts fetching. Results are notified via `section-updated`.
 	 */
-	saveSelection: (owner: string, selection: Selection | null, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("save_selection", { owner, selection }, options)),
+	setUpOwner: (owner: string, selection: Selection, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("set_up_owner", { owner, selection }, options)),
+	/**
+	 *  Saves a view to the config file. `original` is the current name of the view to change; `None` adds a new one.
+	 *  Only searches that no other view has fetched yet are sent to GitHub. Results are notified via `section-updated`.
+	 */
+	saveView: (owner: string, kind: ItemKind, original: string | null, view: View, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("save_view", { owner, kind, original, view }, options)),
+	/**  Deletes a view from the config file. */
+	deleteView: (owner: string, kind: ItemKind, name: string, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("delete_view", { owner, kind, name }, options)),
+	/**  Labels, people and projects offered in the view editor, collected from what has been fetched for the tab so far. */
+	getFilterChoices: (owner: string, kind: ItemKind, options?: InvokeOptions) => typedError<FilterChoices, AppError>(__TAURI_INVOKE("get_filter_choices", { owner, kind }, options)),
 	/**
 	 *  Toggles whether a tab is shown and saves it to the config file. Hidden tabs are not fetched.
-	 *  If a tab shown again has repositories selected, starts fetching it right away (results are notified via `section-updated`).
+	 *  If a tab shown again has views, starts fetching it right away (results are notified via `section-updated`).
 	 */
 	setHidden: (owner: string, hidden: boolean, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("set_hidden", { owner, hidden }, options)),
 	/**
@@ -109,6 +118,16 @@ export type Condition =
 "assignee" | 
 /**  Review requested from me (PRs only). */
 "reviewRequested";
+
+/**  Values offered in the view editor, collected from the items fetched so far. Each list is sorted by name. */
+export type FilterChoices = {
+	labels: Label[],
+	authors: string[],
+	assignees: string[],
+	/**  Logins and team names. */
+	reviewers: string[],
+	projects: string[],
+};
 
 /**  One list row (issue or PR). */
 export type Item = Item_Serialize | Item_Deserialize;
@@ -379,42 +398,44 @@ export type Reviewer_Serialize = {
 	state: string | null,
 };
 
-/**  Issue / PR list for a tab (account or org) passed to the frontend. */
+/**  Issue / PR list of a view (return value of `get_section`). */
 export type SectionData = SectionData_Serialize | SectionData_Deserialize;
 
-/**  Issue / PR list for a tab (account or org) passed to the frontend. */
+/**  Issue / PR list of a view (return value of `get_section`). */
 export type SectionData_Deserialize = {
 	sectionId: string,
-	title: string,
 	kind: ItemKind,
-	/**  The query actually searched (with `is:issue` / `is:pr` added). */
-	queries: string[],
+	/**  Name of the view. */
+	view: string,
 	/**  Order of repositories in the sidebar (the config file's `repoOrder`). */
 	repoOrder: string[],
 	/**  Deduplicated and sorted by most recently updated. */
 	items: Item_Deserialize[],
-	/**  Count label, e.g. `42`, `100 / 305`, `100+`. */
-	countLabel: string,
-	/**  Error when some or all queries failed. Even on failure, what was fetched plus the previous results stay in `items`. */
+	/**  Number of items before narrowing down by the view's labels, people and projects. */
+	fetchedCount: number,
+	/**  Whether GitHub has more results than it returns, so some items may be missing. */
+	truncated: boolean,
+	/**  Error when some or all searches failed. Even on failure, what was fetched plus the previous results stay in `items`. */
 	error?: AppError | null,
 	/**  When it was fetched (UNIX time in milliseconds). */
 	fetchedAt: number | null,
 };
 
-/**  Issue / PR list for a tab (account or org) passed to the frontend. */
+/**  Issue / PR list of a view (return value of `get_section`). */
 export type SectionData_Serialize = {
 	sectionId: string,
-	title: string,
 	kind: ItemKind,
-	/**  The query actually searched (with `is:issue` / `is:pr` added). */
-	queries: string[],
+	/**  Name of the view. */
+	view: string,
 	/**  Order of repositories in the sidebar (the config file's `repoOrder`). */
 	repoOrder: string[],
 	/**  Deduplicated and sorted by most recently updated. */
 	items: Item_Serialize[],
-	/**  Count label, e.g. `42`, `100 / 305`, `100+`. */
-	countLabel: string,
-	/**  Error when some or all queries failed. Even on failure, what was fetched plus the previous results stay in `items`. */
+	/**  Number of items before narrowing down by the view's labels, people and projects. */
+	fetchedCount: number,
+	/**  Whether GitHub has more results than it returns, so some items may be missing. */
+	truncated: boolean,
+	/**  Error when some or all searches failed. Even on failure, what was fetched plus the previous results stay in `items`. */
 	error: AppError | null,
 	/**  When it was fetched (UNIX time in milliseconds). */
 	fetchedAt: number | null,
@@ -430,16 +451,12 @@ export type SectionSummary_Deserialize = {
 	title: string,
 	/**  Whether this is your own account. */
 	isViewer: boolean,
-	/**  Repositories and filters to fetch. `None` if not chosen yet (not fetched). */
-	selection?: Selection | null,
 	/**  Tab is hidden (the config file's `hiddenOwners`). Hidden tabs are not fetched. */
 	hidden: boolean,
-	/**  Issue count label. `None` if not fetched yet. */
-	issuesCount?: string | null,
-	/**  PR count label. `None` if not fetched yet. */
-	prsCount?: string | null,
-	/**  Whether the issue or PR query has an error (excluding auth and connection errors). */
-	hasError: boolean,
+	/**  Issue views. If there are no PR views either, the tab is not set up yet (not fetched). */
+	issues: ViewSummary_Deserialize[],
+	/**  PR views. */
+	prs: ViewSummary_Deserialize[],
 };
 
 /**  Summary of a tab (account or org) (return value of `list_sections`). */
@@ -449,31 +466,28 @@ export type SectionSummary_Serialize = {
 	title: string,
 	/**  Whether this is your own account. */
 	isViewer: boolean,
-	/**  Repositories and filters to fetch. `None` if not chosen yet (not fetched). */
-	selection: Selection | null,
 	/**  Tab is hidden (the config file's `hiddenOwners`). Hidden tabs are not fetched. */
 	hidden: boolean,
-	/**  Issue count label. `None` if not fetched yet. */
-	issuesCount: string | null,
-	/**  PR count label. `None` if not fetched yet. */
-	prsCount: string | null,
-	/**  Whether the issue or PR query has an error (excluding auth and connection errors). */
-	hasError: boolean,
+	/**  Issue views. If there are no PR views either, the tab is not set up yet (not fetched). */
+	issues: ViewSummary_Serialize[],
+	/**  PR views. */
+	prs: ViewSummary_Serialize[],
 };
 
-/**  A tab's results changed. The frontend refetches with `get_section`. */
+/**  Results of a tab's searches changed. The frontend refetches the view it shows with `get_section`. */
 export type SectionUpdated = {
+	/**  Owner as written in the config file (the case may differ from the tab's ID). */
 	sectionId: string,
 	kind: ItemKind,
 };
 
 /**
- *  The set of tabs changed (config file reloaded, repositories to fetch chosen, or the orgs you belong to became known).
+ *  The set of tabs changed (config file reloaded, views changed, or the orgs you belong to became known).
  *  The frontend refetches with `list_sections`.
  */
 export type SectionsChanged = null;
 
-/**  Repositories and filters to fetch, as chosen in the UI (the part of `OwnerConfig` changed from the UI). */
+/**  Repositories and filters chosen when setting up a tab. The first views are made from them. */
 export type Selection = {
 	allRepos: boolean,
 	repos: string[],
@@ -526,6 +540,53 @@ export type Status_Serialize = {
 	slowedDown: boolean,
 	/**  Version of an update that is installed and takes effect when the app is restarted. */
 	updateReady: string | null,
+};
+
+/**
+ *  A named set of conditions. Each owner has its own views for issues and for PRs.
+ * 
+ *  `all_repos`, `repos` and `conditions` decide which searches are sent to GitHub. The rest only narrow down
+ *  the fetched results inside the app, so views that differ only in those share the same searches.
+ *  Within one of those fields an item matches any of the values; the fields are combined with AND.
+ */
+export type View = {
+	/**  Unique among the owner's views of the same kind (case-insensitive). */
+	name: string,
+	/**  Whether to fetch all repositories (including ones added later). If `true`, `repos` is not used. */
+	allRepos: boolean,
+	/**  Names of the repositories to fetch (without the owner part). */
+	repos: string[],
+	conditions: Condition[],
+	labels: string[],
+	authors: string[],
+	assignees: string[],
+	/**  Logins or team names (PRs only). */
+	reviewers: string[],
+	/**  Project names (issues only). */
+	projects: string[],
+	/**  Also match issues that are not in any project (issues only). */
+	noProject: boolean,
+};
+
+/**  Summary of a view. */
+export type ViewSummary = ViewSummary_Serialize | ViewSummary_Deserialize;
+
+/**  Summary of a view. */
+export type ViewSummary_Deserialize = {
+	view: View,
+	/**  Count label, e.g. `42`, `1000 / 1305`, `3+`. `None` if not fetched yet. */
+	count?: string | null,
+	/**  Whether one of its searches has an error (excluding auth and connection errors). */
+	hasError: boolean,
+};
+
+/**  Summary of a view. */
+export type ViewSummary_Serialize = {
+	view: View,
+	/**  Count label, e.g. `42`, `1000 / 1305`, `3+`. `None` if not fetched yet. */
+	count: string | null,
+	/**  Whether one of its searches has an error (excluding auth and connection errors). */
+	hasError: boolean,
 };
 
 /* Tauri Specta runtime */

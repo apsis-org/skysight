@@ -346,6 +346,17 @@ input[type="checkbox"]:disabled {
   color: var(--error-fg);
 }
 
+/* Something to know about the list, but not an error (e.g. not everything could be fetched). */
+.notice {
+  position: relative;
+  z-index: 2;
+  margin: 0;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--raised);
+  color: var(--fg-dim);
+}
+
 .empty {
   position: relative;
   z-index: 1;
@@ -399,6 +410,10 @@ kbd {
 
 .clear-sky-text {
   margin: 0;
+}
+
+.clear-sky .picker-button {
+  margin-top: 16px;
 }
 
 /*
@@ -790,9 +805,15 @@ kbd {
   box-shadow: 0 18px 36px -18px var(--pin-shadow);
 }
 
-/* When scrolling to a row selected with j / k, keep it from hiding under the sticky header row. */
+/*
+ * When scrolling to a row selected with j / k, keep it from hiding under the sticky header row.
+ * Rows outside the visible area skip layout and painting, so a list of 1,000 rows stays light. Until a row has been drawn once,
+ * its height is assumed to be that of a single-line row.
+ */
 .list-body > li {
   scroll-margin-top: 36px;
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto var(--row-height);
 }
 
 /*
@@ -2239,25 +2260,63 @@ kbd {
   border-color: var(--muted);
 }
 
-/* Toolbar button for the repositories and conditions to fetch. Truncated when long. */
-.repo-button {
-  display: inline-flex;
-  align-items: center;
+/* Saved views. The buttons scroll horizontally when they don't fit; the one that adds a view stays visible. */
+.view-bar {
+  display: flex;
+  flex: 0 1 auto;
   gap: 6px;
-  min-width: 0;
-  max-width: 360px;
-  padding: 0 10px;
-  color: var(--muted);
+  min-width: 120px;
 }
 
-.repo-button:hover {
+.view-list {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.view-button {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.view-button:hover {
   color: var(--fg);
 }
 
-.repo-button-label {
+/* The ring goes inside the button, since the scrolling strip would clip it. */
+.view-button:focus-visible {
+  outline-offset: -2px;
+}
+
+/* The view being shown. The same styling as the selected Issues / PRs button. */
+.view-button.selected {
+  border-color: var(--border-strong);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.view-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.view-add {
+  flex-shrink: 0;
 }
 
 /* Guidance for tabs whose repositories haven't been chosen yet. Placed large on the sky. */
@@ -2307,7 +2366,7 @@ kbd {
   font-size: 15px;
 }
 
-/* Dialog for choosing the repositories to fetch. */
+/* Dialog for setting up a tab and for editing a view. */
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -2370,6 +2429,23 @@ kbd {
   border: 0;
 }
 
+/* Everything between the title and the buttons. Scrolls when the window is too short, keeping the buttons in view. */
+.picker-body {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  margin: 0 -22px;
+  padding: 2px 22px;
+  overflow-y: auto;
+}
+
+.picker-body > * {
+  flex-shrink: 0;
+}
+
+.picker-label,
 .picker-section legend {
   padding: 0;
   margin-bottom: 4px;
@@ -2404,10 +2480,125 @@ kbd {
   font-size: 12px;
 }
 
-/* The repository list uses the dialog's remaining height and scrolls. */
-.picker-repos {
+/* The repository list uses the dialog's remaining height and scrolls. It keeps at least a few rows visible. */
+.picker-body > .picker-repos {
+  flex: 0 1 auto;
+  min-height: 260px;
+}
+
+/* A field with any number of values. Looks like one text input, with the values inside it. */
+.filter-field {
+  display: grid;
+  grid-template-columns: 80px 1fr;
+  align-items: start;
+}
+
+.filter-field-label {
+  line-height: 30px;
+}
+
+.filter-field-control {
+  position: relative;
+  min-width: 0;
+}
+
+.filter-field-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-height: 30px;
+  padding: 3px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg);
+  cursor: text;
+}
+
+/* The same slight brightening as other text inputs; the input itself has no border. */
+.filter-field-box:has(input:focus) {
+  border-color: color-mix(in srgb, var(--focus) 55%, transparent);
+}
+
+.filter-field-box input {
   flex: 1;
-  min-height: 0;
+  min-width: 80px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.filter-field-box input::placeholder {
+  color: var(--faint);
+}
+
+.filter-field-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.filter-field-value > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filter-field-value button {
+  display: inline-flex;
+  flex-shrink: 0;
+  padding: 2px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.filter-field-value button:hover {
+  color: var(--fg);
+}
+
+.filter-field-value button:focus-visible {
+  outline-offset: -1px;
+}
+
+.filter-field-options {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  left: 0;
+  z-index: 5;
+  max-height: 200px;
+  margin: 0;
+  padding: 4px 0;
+  overflow-y: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  list-style: none;
+}
+
+.filter-field-options li {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 10px;
+  cursor: pointer;
+}
+
+.filter-field-options li:hover {
+  background: var(--hover);
+}
+
+.filter-field-options li[aria-selected="true"] {
+  background: var(--selected);
 }
 
 .picker-repos-head {
@@ -2536,7 +2727,7 @@ kbd {
   background: color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
-/* Action to stop fetching. Uses the danger color to distinguish it from other buttons. */
+/* Action that deletes a view. Uses the danger color to distinguish it from other buttons. */
 .picker-button.danger {
   border-color: color-mix(in srgb, var(--changes) 55%, transparent);
   color: var(--changes);
