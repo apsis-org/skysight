@@ -88,27 +88,6 @@ describe("visibleColumns / gridTemplate", () => {
     );
   });
 
-  it("places the Repository column right before Title by default", () => {
-    expect(DEFAULT_ORDER.indexOf("repository")).toBe(DEFAULT_ORDER.indexOf("title") - 1);
-    expect(DEFAULT_ORDER.indexOf("repository")).toBe(DEFAULT_ORDER.indexOf("checks") + 1);
-    // In the issue list (no Status / Checks), it comes right after "#".
-    expect(ids(visibleColumns(true, new Set(), false)).slice(0, 3)).toEqual([
-      "number",
-      "repository",
-      "title",
-    ]);
-  });
-
-  it("hides the Repository column when the list spans a single repository", () => {
-    expect(ids(visibleColumns(true, new Set(), true, DEFAULT_ORDER, true))).toContain("repository");
-    expect(ids(visibleColumns(true, new Set(), true, DEFAULT_ORDER, false))).not.toContain(
-      "repository",
-    );
-    expect(ids(visibleColumns(true, new Set(), false, DEFAULT_ORDER, false))).not.toContain(
-      "repository",
-    );
-  });
-
   it("hides the Status column when no row has a status", () => {
     expect(ids(visibleColumns(false, new Set(), true))).not.toContain("status");
   });
@@ -218,12 +197,6 @@ describe("normalizeOrder / parseOrder", () => {
     expect(order.indexOf("status")).toBe(order.indexOf("number") + 1);
     // If the first column (which has no predecessor) is missing, it goes first.
     expect(normalizeOrder(DEFAULT_ORDER.filter((id) => id !== "number"))[0]).toBe("number");
-  });
-
-  it("inserts the Repository column after Checks in a saved order without it", () => {
-    const saved = DEFAULT_ORDER.filter((id) => id !== "repository").reverse();
-    const order = normalizeOrder(saved);
-    expect(order.indexOf("repository")).toBe(order.indexOf("checks") + 1);
   });
 });
 

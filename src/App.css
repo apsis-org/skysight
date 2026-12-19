@@ -1188,7 +1188,7 @@ kbd {
 }
 
 /*
- * Repository name shown before the title while searching by number. It's a supplement for telling apart the same number in different repositories,
+ * Repository name shown before the title when the list spans multiple repositories. It's a supplement for telling apart rows from different repositories,
  * so it's smaller and fainter than the title and not bold (not put in the number column: that would change the column width and break the numbers' vertical alignment).
  */
 .title-repo {

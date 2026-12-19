@@ -3,7 +3,6 @@ export type ColumnId =
   | "number"
   | "status"
   | "checks"
-  | "repository"
   | "title"
   | "labels"
   | "linked"
@@ -80,8 +79,6 @@ export const COLUMNS: readonly Column[] = [
   column("status", "Status", 132, 48, 200, { prOnly: true }),
   // CI status of the PR's latest commit (Passing / Failing / Running). Default fits the header and the sort arrow.
   column("checks", "Checks", 84, 48, 140, { align: "center", prOnly: true }),
-  // Name of the repository the row belongs to (owner omitted: each tab is one owner). Placed right before Title.
-  column("repository", "Repository", 132, 64, 320),
   column("title", "Title", 440, 120, MAX_COLUMN_WIDTH),
   // Fits the first label (up to 160px) and "+N". The filter button sits to the right of the header.
   column("labels", "Labels", 168, 64, 480),
@@ -207,22 +204,17 @@ export function columnInList(column: Column, isPrList: boolean): boolean {
  * Returns the visible columns in `order`. `hidden` holds the columns the user hid.
  * PR-only columns appear only in the PR list (`isPrList`), issue-only columns only in the issue list.
  * If `showStatus` is false (no row has a status), the Status column is hidden too.
- * If `showRepository` is false (the list spans a single repository), the Repository column is hidden too.
  */
 export function visibleColumns(
   showStatus: boolean,
   hidden: ReadonlySet<ColumnId>,
   isPrList: boolean,
   order: readonly ColumnId[] = DEFAULT_ORDER,
-  showRepository = true,
 ): Column[] {
   return orderedColumns(order).filter(
     (c) =>
       c.id === ALWAYS_VISIBLE ||
-      (!hidden.has(c.id) &&
-        columnInList(c, isPrList) &&
-        (showStatus || c.id !== "status") &&
-        (showRepository || c.id !== "repository")),
+      (!hidden.has(c.id) && columnInList(c, isPrList) && (showStatus || c.id !== "status")),
   );
 }
 

@@ -67,28 +67,6 @@ describe("nextSort", () => {
 });
 
 describe("sortItems", () => {
-  it("sorts by repository name (owner omitted), keeping update order for the same name", () => {
-    const items = [
-      item("b1", { repository: "o/beta" }),
-      item("a1", { repository: "z/alpha" }),
-      item("b2", { repository: "o/beta" }),
-      item("a2", { repository: "o/alpha" }),
-    ];
-    expect(firstDirection("repository")).toBe("asc");
-    expect(ids(sortItems(items, { column: "repository", direction: "asc" }))).toEqual([
-      "a1",
-      "a2",
-      "b1",
-      "b2",
-    ]);
-    expect(ids(sortItems(items, { column: "repository", direction: "desc" }))).toEqual([
-      "b1",
-      "b2",
-      "a1",
-      "a2",
-    ]);
-  });
-
   it("keeps the original order when unsorted", () => {
     const items = [item("b"), item("a")];
     expect(ids(sortItems(items, null))).toEqual(["b", "a"]);
