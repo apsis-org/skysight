@@ -3,7 +3,7 @@ import type { Label, Person, Project, Reviewer } from "../bindings";
 /** Columns that can be filtered with the funnel button in the header row. */
 export type FilterColumn = "labels" | "author" | "assignees" | "reviewers" | "project";
 
-/** Filterable columns (in storage and processing order, not header order). */
+/** Filterable columns (in processing order, not header order). */
 export const FILTER_COLUMNS: readonly FilterColumn[] = [
   "labels",
   "author",
@@ -147,34 +147,4 @@ export function searchFilterOptions(
   const q = query.trim().toLowerCase();
   if (!q) return options;
   return options.filter((option) => filterOptionLabel(option.name).toLowerCase().includes(q));
-}
-
-/** Reads a saved filter. Drops malformed values, unknown columns, and non-string values. */
-export function parseFilters(json: string | null): ColumnFilters {
-  if (!json) return {};
-  let value: unknown;
-  try {
-    value = JSON.parse(json);
-  } catch {
-    return {};
-  }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
-  const filters: ColumnFilters = {};
-  for (const column of FILTER_COLUMNS) {
-    const names = (value as Record<string, unknown>)[column];
-    if (!Array.isArray(names)) continue;
-    const valid = names.filter((name): name is string => typeof name === "string" && name !== "");
-    if (valid.length > 0) filters[column] = new Set(valid);
-  }
-  return filters;
-}
-
-/** Shape to save (an array of names per column; columns with nothing selected are omitted). */
-export function serializeFilters(filters: ColumnFilters): Record<string, string[]> {
-  const out: Record<string, string[]> = {};
-  for (const column of FILTER_COLUMNS) {
-    const selected = filters[column];
-    if (selected && selected.size > 0) out[column] = [...selected];
-  }
-  return out;
 }

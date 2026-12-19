@@ -6,6 +6,7 @@ mod error;
 mod github;
 mod poller;
 mod updater;
+mod view;
 
 use std::sync::Arc;
 
@@ -26,7 +27,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::refresh,
             commands::list_repos,
             commands::get_item_detail,
-            commands::save_selection,
+            commands::set_up_owner,
+            commands::save_view,
+            commands::delete_view,
+            commands::get_filter_choices,
             commands::set_hidden,
             commands::set_poll_interval,
             commands::get_status,

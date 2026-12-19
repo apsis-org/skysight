@@ -1,4 +1,4 @@
-import type { Condition, RepoInfo, Selection } from "../bindings";
+import type { Condition, ItemKind, RepoInfo, Selection } from "../bindings";
 
 /** Fetch filter options. This order is also the order they're saved in. */
 export const CONDITION_OPTIONS: readonly { value: Condition; label: string; hint?: string }[] = [
@@ -7,6 +7,14 @@ export const CONDITION_OPTIONS: readonly { value: Condition; label: string; hint
   { value: "assignee", label: "Assigned to me" },
   { value: "reviewRequested", label: "Review requested", hint: "PRs only" },
 ];
+
+/** Options for a view of `kind`. Setting up a tab (`null`) covers both kinds, so the ones for PRs only say so. */
+export function conditionOptions(kind: ItemKind | null) {
+  if (kind === null) return CONDITION_OPTIONS;
+  return CONDITION_OPTIONS.filter(
+    (option) => kind === "prs" || option.value !== "reviewRequested",
+  ).map(({ value, label }) => ({ value, label, hint: undefined }));
+}
 
 /** A repository listed in the picker. */
 export type RepoOption = {
@@ -79,7 +87,7 @@ export function buildSelection(
   };
 }
 
-/** Summary of the selection (shown in the toolbar when the tab is selected, etc.). */
+/** Summary of the repositories and conditions of a view. */
 export function describeSelection(selection: Selection): string {
   const repos = selection.allRepos
     ? "All repositories"

@@ -14,7 +14,7 @@ export function errorMessage(error: AppError): string {
     case "config":
       return `Config file error: ${error.message}`;
     case "sectionNotFound":
-      return `No repositories are selected for ${error.message}. The config file may have changed.`;
+      return `Nothing is set up for ${error.message}. The config file may have changed.`;
     case "urlNotAllowed":
       return `This URL cannot be opened: ${error.message}`;
     case "unexpected":

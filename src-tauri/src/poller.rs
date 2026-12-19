@@ -1,6 +1,6 @@
 //! Fetching tabs (accounts / orgs), periodic fetching, and config file watching.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
@@ -14,10 +14,11 @@ use tauri_specta::Event;
 use tokio::sync::Notify;
 
 use crate::auth::TokenStore;
-use crate::cache::{Cache, SectionData, SectionId};
-use crate::config::{self, Config, Selection};
+use crate::cache::{Cache, SectionId, StoredSearch};
+use crate::config::{self, Config, OwnerConfig, QuerySpec, Selection, View};
 use crate::error::AppError;
-use crate::github::{self, ItemDetail, ItemKind, RateLimit, RepoInfo, SearchPage, Viewer};
+use crate::github::{self, Item, ItemDetail, ItemKind, RateLimit, RepoInfo, SearchOutcome, Viewer};
+use crate::view::{self, FilterChoices, ViewResult};
 
 /// How often to check whether a refresh is needed. Waking from sleep is also noticed at this interval.
 pub const TICK: Duration = Duration::from_secs(30);
@@ -29,18 +30,19 @@ const RETRY_INTERVAL: Duration = Duration::from_secs(60);
 const LOW_RATE_LIMIT: u32 = 500;
 /// Factor by which the auto-refresh interval is multiplied when the remaining rate limit is low.
 const SLOW_DOWN_FACTOR: u32 = 3;
-/// Number of tabs fetched concurrently.
+/// Number of searches fetched concurrently.
 const CONCURRENCY: usize = 4;
 
-/// A tab's results changed. The frontend refetches with `get_section`.
+/// Results of a tab's searches changed. The frontend refetches the view it shows with `get_section`.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(rename_all = "camelCase")]
 pub struct SectionUpdated {
+    /// Owner as written in the config file (the case may differ from the tab's ID).
     pub section_id: SectionId,
     pub kind: ItemKind,
 }
 
-/// The set of tabs changed (config file reloaded, repositories to fetch chosen, or the orgs you belong to became known).
+/// The set of tabs changed (config file reloaded, views changed, or the orgs you belong to became known).
 /// The frontend refetches with `list_sections`.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 pub struct SectionsChanged;
@@ -81,16 +83,115 @@ pub struct SectionSummary {
     pub title: String,
     /// Whether this is your own account.
     pub is_viewer: bool,
-    /// Repositories and filters to fetch. `None` if not chosen yet (not fetched).
-    pub selection: Option<Selection>,
     /// Tab is hidden (the config file's `hiddenOwners`). Hidden tabs are not fetched.
     pub hidden: bool,
-    /// Issue count label. `None` if not fetched yet.
-    pub issues_count: Option<String>,
-    /// PR count label. `None` if not fetched yet.
-    pub prs_count: Option<String>,
-    /// Whether the issue or PR query has an error (excluding auth and connection errors).
+    /// Issue views. If there are no PR views either, the tab is not set up yet (not fetched).
+    pub issues: Vec<ViewSummary>,
+    /// PR views.
+    pub prs: Vec<ViewSummary>,
+}
+
+/// Summary of a view.
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewSummary {
+    pub view: View,
+    /// Count label, e.g. `42`, `1000 / 1305`, `3+`. `None` if not fetched yet.
+    pub count: Option<String>,
+    /// Whether one of its searches has an error (excluding auth and connection errors).
     pub has_error: bool,
+}
+
+/// Issue / PR list of a view (return value of `get_section`).
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SectionData {
+    pub section_id: SectionId,
+    pub kind: ItemKind,
+    /// Name of the view.
+    pub view: String,
+    /// Order of repositories in the sidebar (the config file's `repoOrder`).
+    pub repo_order: Vec<String>,
+    /// Deduplicated and sorted by most recently updated.
+    pub items: Vec<Item>,
+    /// Number of items before narrowing down by the view's labels, people and projects.
+    pub fetched_count: u32,
+    /// Whether GitHub has more results than it returns, so some items may be missing.
+    pub truncated: bool,
+    /// Error when some or all searches failed. Even on failure, what was fetched plus the previous results stay in `items`.
+    pub error: Option<AppError>,
+    /// When it was fetched (UNIX time in milliseconds).
+    pub fetched_at: f64,
+}
+
+/// A search needed by one or more views.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Search {
+    owner: String,
+    kind: ItemKind,
+    query: String,
+}
+
+/// Searches needed by an owner's views, without duplicates.
+fn owner_searches(owner: &OwnerConfig) -> Vec<Search> {
+    let mut seen = HashSet::new();
+    ItemKind::ALL
+        .into_iter()
+        .flat_map(|kind| owner.views(kind).iter().map(move |view| (kind, view)))
+        .flat_map(|(kind, view)| {
+            view.queries(&owner.owner, kind)
+                .into_iter()
+                .map(move |spec| (kind, spec.query))
+        })
+        .filter(|(_, query)| seen.insert(query.clone()))
+        .map(|(kind, query)| Search {
+            owner: owner.owner.clone(),
+            kind,
+            query,
+        })
+        .collect()
+}
+
+/// Searches needed by all visible tabs. These are what a refresh runs, so the API usage depends on their number
+/// and not on the number of views.
+fn active_searches(config: &Config) -> Vec<Search> {
+    config
+        .owners
+        .iter()
+        .filter(|o| !config.is_hidden(&o.owner))
+        .flat_map(owner_searches)
+        .collect()
+}
+
+/// Searches that have no result yet (what to fetch after the views were changed).
+fn missing_searches(config: &Config, cache: &Cache) -> Vec<Search> {
+    active_searches(config)
+        .into_iter()
+        .filter(|s| cache.get(&s.query).is_none())
+        .collect()
+}
+
+/// Discards the results that no view needs anymore.
+fn prune(config: &Config, cache: &Cache) {
+    let searches = active_searches(config);
+    cache.retain(&searches.iter().map(|s| s.query.as_str()).collect());
+}
+
+/// Result to store after a fetch. On failure, keeps showing what was found before.
+fn to_stored(
+    result: Result<github::SearchResult, AppError>,
+    previous: Option<Arc<StoredSearch>>,
+    started: SystemTime,
+) -> StoredSearch {
+    let (result, error) = match result {
+        Ok(result) => (Some(Arc::new(result)), None),
+        Err(e) => (previous.and_then(|p| p.result.clone()), Some(e)),
+    };
+    StoredSearch {
+        result,
+        error,
+        fetched_at: millis(started),
+    }
 }
 
 fn now() -> SystemTime {
@@ -155,15 +256,15 @@ fn tab_order(viewer: Option<&Viewer>, configured: &[String]) -> Vec<(String, boo
         .collect()
 }
 
-/// Fetch lock per tab and kind.
+/// Fetch lock per search.
 type FetchLock = Arc<tokio::sync::Mutex<()>>;
 
 struct ConfigState {
     config: Config,
     /// Modification time of the config file when it was last read.
     modified: Option<SystemTime>,
-    /// Incremented each time the config is reloaded, so results fetched with an old config during a reload are discarded.
-    generation: u64,
+    /// Incremented when `ghPath` changes, so results fetched with the previous token are discarded.
+    token_generation: u64,
 }
 
 pub struct Engine {
@@ -179,8 +280,8 @@ pub struct Engine {
     last_refresh_all: Mutex<Option<SystemTime>>,
     /// Your own account and the orgs you belong to. `None` if not fetched yet.
     viewer: RwLock<Option<Viewer>>,
-    /// Locks so the same tab is not fetched concurrently.
-    fetch_locks: Mutex<HashMap<(SectionId, ItemKind), FetchLock>>,
+    /// Locks so the same search is not fetched concurrently.
+    fetch_locks: Mutex<HashMap<String, FetchLock>>,
 }
 
 impl Engine {
@@ -217,7 +318,7 @@ impl Engine {
             config: RwLock::new(ConfigState {
                 modified: config::modified_at(&config_path),
                 config,
-                generation: 0,
+                token_generation: 0,
             }),
             config_path,
             cache: Cache::default(),
@@ -282,33 +383,67 @@ impl Engine {
             tab_order(viewer.as_ref(), &configured)
                 .into_iter()
                 .map(|(owner, is_viewer)| {
-                    let selection = state.config.owner(&owner).map(|o| o.selection());
-                    let hidden = state.config.is_hidden(&owner);
-                    let (issues, prs) = if selection.is_some() && !hidden {
-                        (
-                            self.cache.summary(&owner, ItemKind::Issues),
-                            self.cache.summary(&owner, ItemKind::Prs),
-                        )
-                    } else {
-                        (None, None)
+                    let views = |kind| {
+                        state.config.owner(&owner).map_or(Vec::new(), |config| {
+                            config
+                                .views(kind)
+                                .iter()
+                                .map(|view| self.summarize(config, kind, view))
+                                .collect()
+                        })
                     };
-                    let has_error = [&issues, &prs]
-                        .into_iter()
-                        .flatten()
-                        .any(|(_, error)| error.as_ref().is_some_and(|e| !e.is_connection()));
                     SectionSummary {
                         title: owner.clone(),
-                        id: owner,
                         is_viewer,
-                        selection,
-                        hidden,
-                        issues_count: issues.map(|(count, _)| count),
-                        prs_count: prs.map(|(count, _)| count),
-                        has_error,
+                        hidden: state.config.is_hidden(&owner),
+                        issues: views(ItemKind::Issues),
+                        prs: views(ItemKind::Prs),
+                        id: owner,
                     }
                 })
                 .collect()
         })
+    }
+
+    fn summarize(&self, owner: &OwnerConfig, kind: ItemKind, view: &View) -> ViewSummary {
+        let searches: Vec<(QuerySpec, Option<Arc<StoredSearch>>)> = view
+            .queries(&owner.owner, kind)
+            .into_iter()
+            .map(|spec| {
+                let stored = self.cache.get(&spec.query);
+                (spec, stored)
+            })
+            .collect();
+        let ViewResult {
+            count_label, error, ..
+        } = view::build(view, &searches);
+        ViewSummary {
+            count: count_label,
+            has_error: error.is_some_and(|e| !e.is_connection()),
+            view: view.clone(),
+        }
+    }
+
+    /// Values offered in the view editor, collected from what has been fetched for the tab so far.
+    pub fn filter_choices(&self, owner: &str, kind: ItemKind) -> Result<FilterChoices, AppError> {
+        let searches = self.read_config(|state| {
+            state
+                .config
+                .owner(owner)
+                .map(owner_searches)
+                .unwrap_or_default()
+        })?;
+        let stored: Vec<Arc<StoredSearch>> = searches
+            .iter()
+            .filter(|s| s.kind == kind)
+            .filter_map(|s| self.cache.get(&s.query))
+            .collect();
+        Ok(view::filter_choices(
+            stored
+                .iter()
+                .filter_map(|s| s.result.as_ref())
+                .flat_map(|r| &r.items),
+        ))
     }
 
     // ---- Fetching ----
@@ -338,16 +473,18 @@ impl Engine {
         }
     }
 
-    async fn search(
-        &self,
-        gh_path: Option<String>,
-        query: &str,
-        first: u32,
-        kind: ItemKind,
-    ) -> Result<SearchPage, AppError> {
+    /// Runs a search, fetching all of its pages.
+    async fn search(&self, gh_path: Option<String>, search: &Search) -> SearchOutcome {
         let client = &self.client;
-        self.with_token(gh_path, |token| async move {
-            github::search(client, &token, query, first, kind).await
+        github::fetch_all(|after| {
+            let gh_path = gh_path.clone();
+            async move {
+                let after = after.as_deref();
+                self.with_token(gh_path, |token| async move {
+                    github::search_page(client, &token, &search.query, search.kind, after).await
+                })
+                .await
+            }
         })
         .await
     }
@@ -400,38 +537,59 @@ impl Engine {
         .await
     }
 
-    /// Saves the repositories and filters to fetch. `None` stops fetching that tab.
-    /// Discards the saved tab's results (the frontend refetches with `get_section`).
-    pub fn save_selection(
+    /// Sets up a tab, making its first views from the chosen repositories and filters.
+    pub fn set_up_owner(
         &self,
         app: &AppHandle,
         owner: &str,
-        selection: Option<Selection>,
+        selection: &Selection,
     ) -> Result<(), AppError> {
-        self.edit_config(app, Some(owner), |config| {
-            config.set_selection(owner, selection)
+        self.edit_config(app, true, |config| config.set_up_owner(owner, selection))
+    }
+
+    /// Adds a view, or replaces the one named `original`.
+    pub fn save_view(
+        &self,
+        app: &AppHandle,
+        owner: &str,
+        kind: ItemKind,
+        original: Option<&str>,
+        view: View,
+    ) -> Result<(), AppError> {
+        self.edit_config(app, true, |config| {
+            config.set_view(owner, kind, original, view)
         })
+    }
+
+    pub fn delete_view(
+        &self,
+        app: &AppHandle,
+        owner: &str,
+        kind: ItemKind,
+        name: &str,
+    ) -> Result<(), AppError> {
+        self.edit_config(app, true, |config| config.delete_view(owner, kind, name))
     }
 
     /// Toggles whether a tab is shown and saves it. Hidden tabs are not fetched either.
     pub fn set_hidden(&self, app: &AppHandle, owner: &str, hidden: bool) -> Result<(), AppError> {
-        self.edit_config(app, Some(owner), |config| config.set_hidden(owner, hidden))
+        self.edit_config(app, true, |config| config.set_hidden(owner, hidden))
     }
 
     /// Changes the auto-refresh interval and saves it. Restarts the wait with the new interval without waiting for the next fetch.
     pub fn set_poll_interval(&self, app: &AppHandle, minutes: u32) -> Result<(), AppError> {
-        self.edit_config(app, None, |config| config.set_poll_interval(minutes))?;
+        self.edit_config(app, false, |config| config.set_poll_interval(minutes))?;
         self.update_status(app, |s| s.poll_interval_minutes = minutes);
         self.wake.notify_one();
         Ok(())
     }
 
-    /// Changes the config from the UI and writes it to the config file. Discards the results of the changed tab (`owner`).
-    /// If `owner` is `None` (a setting unrelated to tabs), results are not discarded.
+    /// Changes the config from the UI and writes it to the config file. Results still needed by a view are kept.
+    /// `affects_tabs` is `false` for settings unrelated to tabs and views.
     fn edit_config(
         &self,
         app: &AppHandle,
-        owner: Option<&str>,
+        affects_tabs: bool,
         edit: impl FnOnce(&mut Config) -> Result<(), AppError>,
     ) -> Result<(), AppError> {
         // While the config file is malformed, don't save: writing it would wipe out what was written by hand.
@@ -454,204 +612,193 @@ impl Engine {
         let mut next = base;
         edit(&mut next)?;
         config::save(&self.config_path, &next)?;
+        let gh_path_changed = state.config.gh_path != next.gh_path;
         state.config = next;
         state.modified = config::modified_at(&self.config_path);
-        state.generation += 1;
+        if gh_path_changed {
+            state.token_generation += 1;
+        }
         drop(state);
 
-        if edited_elsewhere {
-            self.cache.clear();
-            let _ = self.tokens.invalidate();
-        } else if let Some(owner) = owner {
-            self.cache.remove(owner);
-        } else {
+        if !affects_tabs && !edited_elsewhere {
             // Neither the tab list nor the results changed, so don't notify the frontend.
             return Ok(());
         }
+        self.drop_stale_results(gh_path_changed);
         let _ = SectionsChanged.emit(app);
         Ok(())
     }
 
-    fn fetch_lock(&self, key: (SectionId, ItemKind)) -> Result<FetchLock, AppError> {
+    /// After the config changed, discards the results that can't be used anymore.
+    fn drop_stale_results(&self, gh_path_changed: bool) {
+        if gh_path_changed {
+            // It may be signed in to another account, which changes what `@me` finds.
+            self.cache.clear();
+            let _ = self.tokens.invalidate();
+        } else {
+            let _ = self.read_config(|state| prune(&state.config, &self.cache));
+        }
+    }
+
+    fn fetch_lock(&self, query: &str) -> Result<FetchLock, AppError> {
         let mut locks = self
             .fetch_locks
             .lock()
             .map_err(|_| AppError::Unexpected("Failed to lock the fetch".into()))?;
-        Ok(Arc::clone(locks.entry(key).or_default()))
+        // Drop the locks nobody is holding, so they don't pile up as views change.
+        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+        Ok(Arc::clone(locks.entry(query.to_string()).or_default()))
     }
 
-    /// Returns the cached result if any, otherwise fetches it.
+    /// Builds the list of a view. Searches that have no result yet are fetched; the others come from the cache.
     pub async fn get_section(
         &self,
         app: &AppHandle,
         id: &str,
         kind: ItemKind,
+        view_name: &str,
     ) -> Result<SectionData, AppError> {
-        match self.cache.get(id, kind) {
-            Some(data) => Ok(data),
-            None => self.fetch_section(app, id, kind, UNIX_EPOCH).await,
-        }
+        let (view, specs, repo_order) = self
+            .read_config(|state| {
+                let owner = state.config.owner(id)?;
+                let view = owner.view(kind, view_name)?;
+                Some((
+                    view.clone(),
+                    view.queries(&owner.owner, kind),
+                    owner.repo_order.clone(),
+                ))
+            })?
+            .ok_or_else(|| AppError::SectionNotFound(format!("{id} ({view_name})")))?;
+
+        let searches = futures::future::try_join_all(specs.into_iter().map(|spec| async move {
+            let search = Search {
+                owner: id.to_string(),
+                kind,
+                query: spec.query.clone(),
+            };
+            let stored = self.fetch_search(app, &search, UNIX_EPOCH).await?;
+            Ok::<_, AppError>((spec, Some(stored)))
+        }))
+        .await?;
+
+        let result = view::build(&view, &searches);
+        Ok(SectionData {
+            section_id: id.to_string(),
+            kind,
+            view: view.name.clone(),
+            repo_order,
+            items: result.items(),
+            fetched_count: u32::try_from(result.fetched_count).unwrap_or(u32::MAX),
+            truncated: result.truncated,
+            error: result.error.cloned(),
+            // The oldest one, since that is how old the list may be.
+            fetched_at: searches
+                .iter()
+                .filter_map(|(_, s)| s.as_ref())
+                .map(|s| s.fetched_at)
+                .reduce(f64::min)
+                .unwrap_or_default(),
+        })
     }
 
-    /// Fetches a tab, stores it in the cache, and notifies the frontend if anything changed.
+    /// Runs a search, stores the result in the cache, and notifies the frontend if anything changed.
     /// If there is already a result whose fetch started at or after `since`, returns it without refetching (avoids double fetches for concurrent requests).
-    async fn fetch_section(
+    async fn fetch_search(
         &self,
         app: &AppHandle,
-        id: &str,
-        kind: ItemKind,
+        search: &Search,
         since: SystemTime,
-    ) -> Result<SectionData, AppError> {
-        let lock = self.fetch_lock((id.to_string(), kind))?;
+    ) -> Result<Arc<StoredSearch>, AppError> {
+        let lock = self.fetch_lock(&search.query)?;
         let _guard = lock.lock().await;
-        if let Some(data) = self.cache.get(id, kind)
-            && data.fetched_at >= millis(since)
+        if let Some(stored) = self.cache.get(&search.query)
+            && stored.fetched_at >= millis(since)
         {
-            return Ok(data);
+            return Ok(stored);
         }
 
-        let (owner, max_items, gh_path, generation) = self
-            .read_config(|state| {
-                state.config.owner(id).cloned().map(|owner| {
-                    (
-                        owner,
-                        state.config.max_items_per_query,
-                        state.config.gh_path.clone(),
-                        state.generation,
-                    )
-                })
-            })?
-            .ok_or_else(|| AppError::SectionNotFound(id.to_string()))?;
-
+        let (gh_path, token_generation) =
+            self.read_config(|state| (state.config.gh_path.clone(), state.token_generation))?;
         let started = now();
-        let specs = owner.queries(kind);
-        let queries: Vec<String> = specs
-            .iter()
-            .map(|q| github::with_kind(&q.query, kind))
-            .collect();
-        let results = futures::future::join_all(
-            queries
-                .iter()
-                .map(|q| self.search(gh_path.clone(), q, max_items, kind)),
-        )
-        .await;
+        let outcome = self.search(gh_path, search).await;
+        self.record_fetch(app, &outcome, started);
 
-        let mut pages = Vec::new();
-        let mut error = None;
-        for (spec, result) in specs.iter().zip(results) {
-            match result {
-                Ok(page) => pages.push((spec.tag.clone(), page)),
-                Err(e) => {
-                    error.get_or_insert(e);
-                }
-            }
-        }
-        if !queries.is_empty() {
-            self.record_fetch(app, &pages, error.as_ref(), started);
-        }
-
-        let merged = match (pages.is_empty(), &error, self.cache.get(id, kind)) {
-            // If every query failed, keep showing the previous results.
-            (true, Some(_), Some(previous)) => github::Merged {
-                items: previous.items,
-                count_label: previous.count_label,
-            },
-            _ => github::merge(pages),
-        };
-
-        let data = SectionData {
-            section_id: id.to_string(),
-            title: owner.owner,
-            kind,
-            queries,
-            repo_order: owner.repo_order,
-            items: merged.items,
-            count_label: merged.count_label,
-            error,
-            fetched_at: millis(started),
-        };
-
-        // If the config file was reloaded during the fetch, don't cache results from the old config.
-        let current = self.read_config(|state| state.generation)?;
-        if current == generation && self.cache.put(data.clone()) {
+        let previous = self.cache.get(&search.query);
+        let stored = Arc::new(to_stored(outcome.result, previous, started));
+        // Views may have changed during the fetch. Keep the result as long as some view still needs this search.
+        // Checked and stored under the config lock, so it can't slip in after unused results were discarded.
+        let changed = self.read_config(|state| {
+            state.token_generation == token_generation
+                && active_searches(&state.config)
+                    .iter()
+                    .any(|s| s.query == search.query)
+                && self.cache.put(&search.query, Arc::clone(&stored))
+        })?;
+        if changed {
             let _ = SectionUpdated {
-                section_id: id.to_string(),
-                kind,
+                section_id: search.owner.clone(),
+                kind: search.kind,
             }
             .emit(app);
         }
-        Ok(data)
+        Ok(stored)
     }
 
     /// Applies a fetch result to the app-wide status (connection errors, rate limit).
-    fn record_fetch(
-        &self,
-        app: &AppHandle,
-        pages: &[(Option<String>, SearchPage)],
-        error: Option<&AppError>,
-        started: SystemTime,
-    ) {
+    fn record_fetch(&self, app: &AppHandle, outcome: &SearchOutcome, started: SystemTime) {
         self.update_status(app, |status| {
-            for (_, page) in pages {
-                if let Some(rate_limit) = &page.rate_limit {
-                    status.total_cost = status.total_cost.saturating_add(rate_limit.cost);
-                    status.rate_limit = Some(rate_limit.clone());
-                }
+            status.total_cost = status.total_cost.saturating_add(outcome.cost);
+            if let Some(rate_limit) = &outcome.rate_limit {
+                status.rate_limit = Some(rate_limit.clone());
             }
-            match error {
-                Some(e) if e.is_connection() => status.connection_error = Some(e.clone()),
+            match &outcome.result {
+                Err(e) if e.is_connection() => status.connection_error = Some(e.clone()),
                 // GitHub responded (including query errors), so we are connected.
                 _ => status.connection_error = None,
             }
-            if !pages.is_empty() {
+            if outcome.result.is_ok() {
                 status.last_fetched_at = Some(millis(started));
             }
         });
     }
 
-    /// Refetches the issues and PRs of the given tab.
-    pub async fn refresh_section(&self, app: &AppHandle, id: &str) -> Result<(), AppError> {
-        let started = now();
-        let results = futures::future::join_all(
-            ItemKind::ALL.map(|kind| self.fetch_section(app, id, kind, started)),
-        )
-        .await;
-        // Fetch errors are stored in each tab's results, so only return the case where the tab has no settings.
-        match results.into_iter().find_map(Result::err) {
-            Some(e @ AppError::SectionNotFound(_)) => Err(e),
-            _ => Ok(()),
-        }
+    /// Runs the searches, a few at a time. Fetch errors are stored with each result.
+    async fn fetch_searches(&self, app: &AppHandle, searches: Vec<Search>, since: SystemTime) {
+        futures::stream::iter(searches)
+            .map(|search| async move { self.fetch_search(app, &search, since).await })
+            .buffer_unordered(CONCURRENCY)
+            .for_each(|_| async {})
+            .await;
     }
 
-    /// Refetches every tab with repositories selected. Also fetches your own account and orgs if not known yet.
+    /// Refetches the searches of the given tab.
+    pub async fn refresh_section(&self, app: &AppHandle, id: &str) -> Result<(), AppError> {
+        let searches = self
+            .read_config(|state| state.config.owner(id).map(owner_searches))?
+            .ok_or_else(|| AppError::SectionNotFound(id.to_string()))?;
+        self.fetch_searches(app, searches, now()).await;
+        Ok(())
+    }
+
+    /// Fetches only the searches that have no result yet (after the views were changed).
+    pub async fn fetch_missing(&self, app: &AppHandle) {
+        let searches = self
+            .read_config(|state| missing_searches(&state.config, &self.cache))
+            .unwrap_or_default();
+        self.fetch_searches(app, searches, UNIX_EPOCH).await;
+    }
+
+    /// Refetches the searches of every visible tab. Also fetches your own account and orgs if not known yet.
     pub async fn refresh_all(&self, app: &AppHandle) {
         let started = now();
         if let Ok(mut last) = self.last_refresh_all.lock() {
             *last = Some(started);
         }
         self.ensure_viewer(app).await;
-        // Fetch with the same ID as the UI tab (GitHub's casing), so results map to the tab even if the config file's casing differs.
-        let viewer = self.viewer.read().ok().and_then(|v| v.clone());
-        let owners: Vec<String> = self
-            .read_config(|s| {
-                let configured: Vec<String> =
-                    s.config.owners.iter().map(|o| o.owner.clone()).collect();
-                tab_order(viewer.as_ref(), &configured)
-                    .into_iter()
-                    .map(|(owner, _)| owner)
-                    .filter(|owner| s.config.owner(owner).is_some() && !s.config.is_hidden(owner))
-                    .collect()
-            })
+        let searches = self
+            .read_config(|state| active_searches(&state.config))
             .unwrap_or_default();
-        let keys: Vec<(String, ItemKind)> = owners
-            .into_iter()
-            .flat_map(|id| ItemKind::ALL.map(|kind| (id.clone(), kind)))
-            .collect();
-        futures::stream::iter(keys)
-            .map(|(id, kind)| async move { self.fetch_section(app, &id, kind, started).await })
-            .buffer_unordered(CONCURRENCY)
-            .for_each(|_| async {})
-            .await;
+        self.fetch_searches(app, searches, started).await;
     }
 
     // ---- Loops ----
@@ -717,9 +864,12 @@ impl Engine {
 
         let changed = state.config != config;
         let poll_interval_minutes = config.poll_interval_minutes;
+        let gh_path_changed = state.config.gh_path != config.gh_path;
         if changed {
             state.config = config;
-            state.generation += 1;
+        }
+        if gh_path_changed {
+            state.token_generation += 1;
         }
         drop(state);
 
@@ -728,9 +878,7 @@ impl Engine {
             s.poll_interval_minutes = poll_interval_minutes;
         });
         if changed {
-            self.cache.clear();
-            // `ghPath` may have changed, so refetch the token too.
-            let _ = self.tokens.invalidate();
+            self.drop_stale_results(gh_path_changed);
             let _ = SectionsChanged.emit(app);
             if let Ok(mut last) = self.last_refresh_all.lock() {
                 *last = None;
@@ -805,5 +953,116 @@ mod tests {
         assert!(is_due(Some(t0), t0 + 8 * 60 * MINUTE, 5 * MINUTE));
         // If the clock went backwards, refetch.
         assert!(is_due(Some(t0), t0 - MINUTE, 5 * MINUTE));
+    }
+
+    const ME: &str = "is:pr is:open user:o author:@me sort:updated-desc";
+    const REVIEW: &str = "is:pr is:open user:o review-requested:@me sort:updated-desc";
+
+    fn parse(views: &str) -> Config {
+        Config::parse(&format!("owners:\n  - owner: o\n    prs:\n{views}")).unwrap()
+    }
+
+    fn queries(searches: &[Search]) -> Vec<&str> {
+        searches.iter().map(|s| s.query.as_str()).collect()
+    }
+
+    fn put(cache: &Cache, query: &str) {
+        cache.put(query, Arc::new(crate::cache::tests::stored(0, Vec::new())));
+    }
+
+    const TWO_VIEWS: &str = "      - {name: Mine, allRepos: true, conditions: [author]}
+      - {name: Both, allRepos: true, conditions: [author, reviewRequested]}
+";
+
+    #[test]
+    fn views_with_the_same_search_share_it() {
+        let before = parse(TWO_VIEWS);
+        assert_eq!(queries(&active_searches(&before)), [ME, REVIEW]);
+
+        // Adding views that differ only in labels, people or name doesn't add searches.
+        let after = parse(&format!(
+            "{TWO_VIEWS}      - {{name: Bugs, allRepos: true, conditions: [author], labels: [bug]}}
+      - {{name: Alice, allRepos: true, conditions: [reviewRequested], authors: [alice]}}
+"
+        ));
+        assert_eq!(active_searches(&after), active_searches(&before));
+    }
+
+    #[test]
+    fn hidden_tabs_are_not_searched() {
+        let mut config = parse(TWO_VIEWS);
+        config.set_hidden("O", true).unwrap();
+        assert!(active_searches(&config).is_empty());
+    }
+
+    #[test]
+    fn saving_a_view_fetches_only_new_searches() {
+        let mut config = parse(TWO_VIEWS);
+        let cache = Cache::default();
+        assert_eq!(queries(&missing_searches(&config, &cache)), [ME, REVIEW]);
+        put(&cache, ME);
+        put(&cache, REVIEW);
+
+        // Changing only the name and the labels sends nothing.
+        let mut view = config.owner("o").unwrap().prs[0].clone();
+        view.name = "My bugs".into();
+        view.labels = vec!["bug".into()];
+        config
+            .set_view("o", ItemKind::Prs, Some("Mine"), view.clone())
+            .unwrap();
+        prune(&config, &cache);
+        assert!(missing_searches(&config, &cache).is_empty());
+
+        // Changing the repositories needs a new search, for that view only.
+        view.all_repos = false;
+        view.repos = vec!["web".into()];
+        config
+            .set_view("o", ItemKind::Prs, Some("My bugs"), view)
+            .unwrap();
+        prune(&config, &cache);
+        assert_eq!(
+            queries(&missing_searches(&config, &cache)),
+            ["is:pr is:open repo:o/web author:@me sort:updated-desc"]
+        );
+        assert!(cache.get(ME).is_some(), "still used by the other view");
+    }
+
+    #[test]
+    fn discards_results_no_view_uses() {
+        let mut config = parse(TWO_VIEWS);
+        let cache = Cache::default();
+        put(&cache, ME);
+        put(&cache, REVIEW);
+        config.delete_view("o", ItemKind::Prs, "Both").unwrap();
+        prune(&config, &cache);
+        assert!(cache.get(ME).is_some());
+        assert!(cache.get(REVIEW).is_none());
+    }
+
+    #[test]
+    fn failed_fetch_keeps_the_previous_result() {
+        let previous = Arc::new(crate::cache::tests::stored(
+            1,
+            vec![crate::cache::tests::item("a", "1")],
+        ));
+        let error = AppError::Network("offline".into());
+        let stored = to_stored(
+            Err(error.clone()),
+            Some(Arc::clone(&previous)),
+            UNIX_EPOCH + MINUTE,
+        );
+        assert_eq!(stored.result, previous.result);
+        assert_eq!(stored.error, Some(error.clone()));
+        assert_eq!(stored.fetched_at, 60_000.0);
+
+        assert_eq!(to_stored(Err(error), None, UNIX_EPOCH).result, None);
+        // A later success clears the error.
+        let recovered = to_stored(
+            Ok(github::SearchResult::default()),
+            Some(Arc::new(stored)),
+            UNIX_EPOCH,
+        );
+        assert_eq!(recovered.error, None);
+        assert!(recovered.result.unwrap().items.is_empty());
     }
 }

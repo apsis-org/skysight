@@ -1,6 +1,7 @@
 import { type PointerEvent, useEffect, useRef, useState } from "react";
-import type { ItemKind, SectionSummary_Serialize as SectionSummary } from "../bindings";
+import type { SectionSummary_Serialize as SectionSummary } from "../bindings";
 import { focusSidebar } from "../lib/focusTargets";
+import { isConfigured } from "../lib/views";
 import { StarOutlineIcon } from "./Icons";
 
 /** Start a reorder drag after moving this far (to distinguish from a click). */
@@ -13,8 +14,8 @@ const AUTO_SCROLL_STEP = 16;
 type Reordering = { id: string; beforeId: string | null };
 
 /**
- * Account / org tabs at the top. Counts are for the kind being shown (issues / PRs).
- * Tabs with no repositories selected yet are dimmed and show a hollow star instead of a count.
+ * Account / org tabs at the top. Counts are for the view last viewed in each tab, of the kind being shown (issues / PRs).
+ * Tabs with no views yet are dimmed and show a hollow star instead of a count.
  * Only the selected tab is a Tab stop (roving tabindex). ←→ / Home / End move between tabs and switch immediately.
  * ↓ moves to the selected item in the sidebar.
  * Tabs can be reordered by dragging (built on pointer events like column reordering, since HTML5 drag and drop
@@ -23,13 +24,13 @@ type Reordering = { id: string; beforeId: string | null };
 export function SectionTabs({
   sections,
   activeId,
-  kind,
+  countOf,
   onSelect,
   onReorder,
 }: {
   sections: readonly SectionSummary[];
   activeId: string | null;
-  kind: ItemKind;
+  countOf: (section: SectionSummary) => string | null;
   onSelect: (index: number) => void;
   onReorder: (id: string, beforeId: string | null) => void;
 }) {
@@ -127,8 +128,9 @@ export function SectionTabs({
     >
       {sections.map((section, index) => {
         const selected = section.id === activeId;
-        const configured = section.selection != null;
-        const count = kind === "issues" ? section.issuesCount : section.prsCount;
+        const configured = isConfigured(section);
+        const count = countOf(section);
+        const hasError = [...section.issues, ...section.prs].some((view) => view.hasError);
         const hint = configured ? section.title : `${section.title} (no repositories selected)`;
         const dropBefore = reordering !== null && reordering.beforeId === section.id;
         const dropAfter =
@@ -178,7 +180,7 @@ export function SectionTabs({
             title={`${index < 9 ? `${hint} — press ${index + 1}` : hint}. Drag to reorder`}
           >
             <span className="tab-title">{section.title}</span>
-            {configured && count != null && <span className="tab-count">{count}</span>}
+            {count !== null && <span className="tab-count">{count}</span>}
             {/* Add a short text explaining the hollow star (a star not yet observed). */}
             {!configured && (
               <span className="tab-unset">
@@ -186,7 +188,7 @@ export function SectionTabs({
                 <span className="tab-unset-text">Not set up</span>
               </span>
             )}
-            {section.hasError && (
+            {hasError && (
               <span className="tab-error" role="img" aria-label="Has errors">
                 !
               </span>

@@ -5,25 +5,26 @@ use std::sync::Arc;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::cache::{SectionData, SectionId};
-use crate::config::Selection;
+use crate::cache::SectionId;
+use crate::config::{Selection, View};
 use crate::error::AppError;
 use crate::github::{ItemDetail, ItemKind, RepoInfo};
-use crate::poller::{Engine, SectionSummary, Status};
+use crate::poller::{Engine, SectionData, SectionSummary, Status};
+use crate::view::FilterChoices;
 
 /// Only external URLs starting with this prefix are opened.
 const ALLOWED_URL_PREFIX: &str = "https://github.com/";
 
 type EngineState<'a> = State<'a, Arc<Engine>>;
 
-/// List of tabs (your account and the orgs you belong to): ID, repositories and filters to fetch, and counts.
+/// List of tabs (your account and the orgs you belong to): ID, and its views with their counts.
 #[tauri::command]
 #[specta::specta]
 pub fn list_sections(engine: EngineState<'_>) -> Result<Vec<SectionSummary>, AppError> {
     engine.list_sections()
 }
 
-/// Issue / PR list for a tab. Returns it from the cache if already fetched, otherwise fetches it.
+/// Issue / PR list of a view. Built from the cache if its searches were already fetched, otherwise fetches them.
 #[tauri::command]
 #[specta::specta]
 pub async fn get_section(
@@ -31,8 +32,9 @@ pub async fn get_section(
     engine: EngineState<'_>,
     id: SectionId,
     kind: ItemKind,
+    view: String,
 ) -> Result<SectionData, AppError> {
-    engine.get_section(&app, &id, kind).await
+    engine.get_section(&app, &id, kind, &view).await
 }
 
 /// Refetches the given tab (or all tabs if omitted). Results are notified via `section-updated`.
@@ -66,29 +68,70 @@ pub async fn get_item_detail(engine: EngineState<'_>, id: String) -> Result<Item
     engine.item_detail(&id).await
 }
 
-/// Saves the repositories and filters to fetch to the config file and starts fetching that tab (`None` stops fetching).
-/// Returns without waiting for the fetch to finish; results are notified via `section-updated`.
+/// Fetches the searches that have no result yet, without waiting for them to finish.
+fn fetch_missing(app: AppHandle, engine: &Arc<Engine>) {
+    let engine = Arc::clone(engine);
+    tauri::async_runtime::spawn(async move { engine.fetch_missing(&app).await });
+}
+
+/// Sets up a tab that has no views yet: makes its first issue view and PR view from the chosen repositories and filters,
+/// saves them to the config file, and starts fetching. Results are notified via `section-updated`.
 #[tauri::command]
 #[specta::specta]
-pub fn save_selection(
+pub fn set_up_owner(
     app: AppHandle,
     engine: EngineState<'_>,
     owner: String,
-    selection: Option<Selection>,
+    selection: Selection,
 ) -> Result<(), AppError> {
-    let fetch = selection.is_some();
-    engine.save_selection(&app, &owner, selection)?;
-    if fetch {
-        let engine = Arc::clone(&engine);
-        tauri::async_runtime::spawn(async move {
-            let _ = engine.refresh_section(&app, &owner).await;
-        });
-    }
+    engine.set_up_owner(&app, &owner, &selection)?;
+    fetch_missing(app, &engine);
     Ok(())
 }
 
+/// Saves a view to the config file. `original` is the current name of the view to change; `None` adds a new one.
+/// Only searches that no other view has fetched yet are sent to GitHub. Results are notified via `section-updated`.
+#[tauri::command]
+#[specta::specta]
+pub fn save_view(
+    app: AppHandle,
+    engine: EngineState<'_>,
+    owner: String,
+    kind: ItemKind,
+    original: Option<String>,
+    view: View,
+) -> Result<(), AppError> {
+    engine.save_view(&app, &owner, kind, original.as_deref(), view)?;
+    fetch_missing(app, &engine);
+    Ok(())
+}
+
+/// Deletes a view from the config file.
+#[tauri::command]
+#[specta::specta]
+pub fn delete_view(
+    app: AppHandle,
+    engine: EngineState<'_>,
+    owner: String,
+    kind: ItemKind,
+    name: String,
+) -> Result<(), AppError> {
+    engine.delete_view(&app, &owner, kind, &name)
+}
+
+/// Labels, people and projects offered in the view editor, collected from what has been fetched for the tab so far.
+#[tauri::command]
+#[specta::specta]
+pub fn get_filter_choices(
+    engine: EngineState<'_>,
+    owner: String,
+    kind: ItemKind,
+) -> Result<FilterChoices, AppError> {
+    engine.filter_choices(&owner, kind)
+}
+
 /// Toggles whether a tab is shown and saves it to the config file. Hidden tabs are not fetched.
-/// If a tab shown again has repositories selected, starts fetching it right away (results are notified via `section-updated`).
+/// If a tab shown again has views, starts fetching it right away (results are notified via `section-updated`).
 #[tauri::command]
 #[specta::specta]
 pub fn set_hidden(
@@ -99,11 +142,7 @@ pub fn set_hidden(
 ) -> Result<(), AppError> {
     engine.set_hidden(&app, &owner, hidden)?;
     if !hidden {
-        let engine = Arc::clone(&engine);
-        tauri::async_runtime::spawn(async move {
-            // For a tab with no repositories selected, this only errors because there is nothing to fetch, so ignore it.
-            let _ = engine.refresh_section(&app, &owner).await;
-        });
+        fetch_missing(app, &engine);
     }
     Ok(())
 }

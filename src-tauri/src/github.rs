@@ -7,16 +7,25 @@ use crate::error::AppError;
 
 const GRAPHQL_URL: &str = "https://api.github.com/graphql";
 
+/// Items fetched per request (the maximum GitHub allows).
+const PAGE_SIZE: usize = 100;
+/// GitHub returns at most this many results per search, however many match.
+const MAX_SEARCH_RESULTS: usize = 1000;
+
 /// Fields shared by issues and PRs.
+///
+/// Views are narrowed down by labels, people and projects inside the app, so these lists are fetched in full
+/// (GitHub allows 100 labels per item). Raising `first` here doesn't change the rate limit cost, which depends only on
+/// the number of lists.
 macro_rules! common_fields {
     () => {
         r"
         id number title url state createdAt updatedAt
         repository { nameWithOwner }
         author { login avatarUrl(size: 40) }
-        labels(first: 10) { nodes { name color } }
+        labels(first: 100) { nodes { name color } }
         comments { totalCount }
-        assignees(first: 10) { nodes { login avatarUrl(size: 40) } }
+        assignees(first: 100) { nodes { login avatarUrl(size: 40) } }
         milestone { title }
 "
     };
@@ -26,10 +35,11 @@ macro_rules! common_fields {
 macro_rules! search_head {
     () => {
         r"
-query ($q: String!, $first: Int!) {
+query ($q: String!, $first: Int!, $after: String) {
   rateLimit { cost limit remaining resetAt }
-  search(query: $q, type: ISSUE, first: $first) {
+  search(query: $q, type: ISSUE, first: $first, after: $after) {
     issueCount
+    pageInfo { hasNextPage endCursor }
     nodes {
       __typename
 "
@@ -45,7 +55,7 @@ const ISSUE_QUERY: &str = concat!(
         closedByPullRequestsReferences(first: 10, includeClosedPrs: true) {
           nodes { number title url state isDraft repository { nameWithOwner } }
         }
-        projectItems(first: 5) { nodes { isArchived project { title url closed } } }
+        projectItems(first: 100) { nodes { isArchived project { title url closed } } }
 ",
     "      }\n    }\n  }\n}\n"
 );
@@ -58,7 +68,7 @@ const PR_QUERY: &str = concat!(
     r"
         isDraft reviewDecision
         additions deletions baseRefName headRefName
-        reviewRequests(first: 10) {
+        reviewRequests(first: 100) {
           nodes {
             requestedReviewer {
               ... on User { login avatarUrl(size: 40) }
@@ -68,7 +78,7 @@ const PR_QUERY: &str = concat!(
             }
           }
         }
-        latestReviews(first: 10) { nodes { author { login avatarUrl(size: 40) } state } }
+        latestReviews(first: 100) { nodes { author { login avatarUrl(size: 40) } state } }
         closingIssuesReferences(first: 10) {
           nodes { number title url state repository { nameWithOwner } }
         }
@@ -218,12 +228,37 @@ pub struct RateLimit {
     pub reset_at: String,
 }
 
-/// Result of one search.
+/// One page of a search.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchPage {
     /// Total count returned by GitHub (may exceed the number fetched).
     pub total_count: u32,
+    /// Number of results on this page, including ones left out of `items` because they can't be shown.
+    pub received: usize,
     pub items: Vec<Item>,
+    pub rate_limit: Option<RateLimit>,
+    /// Where the next page starts. `None` on the last page.
+    pub next: Option<String>,
+}
+
+/// Everything a search found, up to `MAX_SEARCH_RESULTS`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchResult {
+    /// Total count returned by GitHub.
+    pub total_count: u32,
+    /// Whether some results are missing from `items` because GitHub doesn't return them.
+    pub truncated: bool,
+    pub items: Vec<Item>,
+}
+
+/// Outcome of fetching all pages of a search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchOutcome {
+    /// An error on any page makes the whole search fail (a partial list would look as if items had disappeared).
+    pub result: Result<SearchResult, AppError>,
+    /// Points used by every page that was fetched, even if the search failed later.
+    pub cost: u32,
+    /// Rate limit status returned with the last page fetched.
     pub rate_limit: Option<RateLimit>,
 }
 
@@ -252,6 +287,7 @@ struct Data {
 #[serde(rename_all = "camelCase")]
 struct Search {
     issue_count: u32,
+    page_info: Option<PageInfo>,
     nodes: Vec<Option<Node>>,
 }
 
@@ -542,6 +578,11 @@ fn parse_response(body: &str) -> Result<SearchPage, AppError> {
 
     Ok(SearchPage {
         total_count: search.issue_count,
+        received: search.nodes.len(),
+        next: search
+            .page_info
+            .filter(|p| p.has_next_page)
+            .and_then(|p| p.end_cursor),
         items: search
             .nodes
             .into_iter()
@@ -552,59 +593,54 @@ fn parse_response(body: &str) -> Result<SearchPage, AppError> {
     })
 }
 
-/// Merged results of multiple queries.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Merged {
-    /// Deduplicated by `id` and sorted by most recently updated.
-    pub items: Vec<Item>,
-    /// Count label, e.g. `42`, `100 / 305`, `100+`.
-    pub count_label: String,
-}
-
-/// Merges the results of each query in a section. `results` are pairs of a query's `tag` and its result.
-///
-/// When the fetch limit is exceeded, the count label is:
-/// - One query: the total count returned by GitHub (`100 / 305`).
-/// - Multiple queries: summing totals would include duplicates, so the fetched count with `+` (`100+`).
-pub fn merge(results: Vec<(Option<String>, SearchPage)>) -> Merged {
-    let single = results.len() == 1;
-    let mut truncated = false;
-    let mut total_of_single = 0;
+/// Fetches a search page by page until there are no more results or GitHub's limit is reached.
+/// `fetch` gets one page, given where it starts (`None` for the first).
+pub async fn fetch_all<F, Fut>(fetch: F) -> SearchOutcome
+where
+    F: Fn(Option<String>) -> Fut,
+    Fut: Future<Output = Result<SearchPage, AppError>>,
+{
+    let mut cost: u32 = 0;
+    let mut rate_limit = None;
+    let mut received = 0;
     let mut items: Vec<Item> = Vec::new();
-    let mut index_by_id = std::collections::HashMap::new();
-
-    for (tag, page) in results {
-        truncated |= page.total_count as usize > page.items.len();
-        total_of_single = page.total_count;
-        for mut item in page.items {
-            let index = *index_by_id.entry(item.id.clone()).or_insert_with(|| {
-                item.tags.clear();
-                items.push(item.clone());
-                items.len() - 1
-            });
-            if let Some(tag) = &tag
-                && !items[index].tags.contains(tag)
-            {
-                items[index].tags.push(tag.clone());
+    // An item updated while fetching moves to the top, pushing another one onto the next page again.
+    let mut seen = std::collections::HashSet::new();
+    let mut after = None;
+    loop {
+        let page = match fetch(after).await {
+            Ok(page) => page,
+            Err(e) => {
+                return SearchOutcome {
+                    result: Err(e),
+                    cost,
+                    rate_limit,
+                };
             }
-            // If the same row comes back newer from another query, use that one (keeping the tags).
-            if item.updated_at > items[index].updated_at {
-                item.tags = std::mem::take(&mut items[index].tags);
-                items[index] = item;
-            }
+        };
+        if let Some(limit) = page.rate_limit {
+            cost = cost.saturating_add(limit.cost);
+            rate_limit = Some(limit);
+        }
+        received += page.received;
+        items.extend(
+            page.items
+                .into_iter()
+                .filter(|item| seen.insert(item.id.clone())),
+        );
+        after = page.next;
+        if after.is_none() || received >= MAX_SEARCH_RESULTS {
+            return SearchOutcome {
+                result: Ok(SearchResult {
+                    total_count: page.total_count,
+                    truncated: page.total_count as usize > received,
+                    items,
+                }),
+                cost,
+                rate_limit,
+            };
         }
     }
-
-    // ISO 8601 UTC (with `Z`), so string comparison gives chronological order.
-    items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-
-    let shown = items.len();
-    let count_label = match (truncated, single) {
-        (false, _) => shown.to_string(),
-        (true, true) => format!("{shown} / {total_of_single}"),
-        (true, false) => format!("{shown}+"),
-    };
-    Merged { items, count_label }
 }
 
 /// Sends a GraphQL query and returns the response body. 401 becomes `NotLoggedIn` (the caller refetches the token).
@@ -637,17 +673,17 @@ async fn post(
     Ok(text)
 }
 
-/// Runs one search. `first` is 1-100. `kind` changes which fields are fetched (since some are PR only).
-pub async fn search(
+/// Fetches one page of a search. `kind` changes which fields are fetched (since some are PR only).
+pub async fn search_page(
     client: &reqwest::Client,
     token: &str,
     query: &str,
-    first: u32,
     kind: ItemKind,
+    after: Option<&str>,
 ) -> Result<SearchPage, AppError> {
     let body = serde_json::json!({
         "query": kind.graphql(),
-        "variables": { "q": query, "first": first },
+        "variables": { "q": query, "first": PAGE_SIZE, "after": after },
     });
     parse_response(&post(client, token, &body).await?)
 }
@@ -1406,95 +1442,118 @@ mod tests {
         }
     }
 
-    fn page(total_count: u32, items: Vec<Item>) -> SearchPage {
+    /// Page `n` (from 0) of a search that matches `total` items.
+    fn numbered_page(n: usize, total: usize) -> SearchPage {
+        let start = n * PAGE_SIZE;
+        let end = total.min(start + PAGE_SIZE);
         SearchPage {
-            total_count,
-            items,
-            rate_limit: None,
+            total_count: total as u32,
+            received: end - start,
+            items: (start..end).map(|i| item(&i.to_string(), "")).collect(),
+            rate_limit: Some(RateLimit {
+                cost: 6,
+                limit: 5000,
+                remaining: 5000 - 6 * (n as u32 + 1),
+                reset_at: String::new(),
+            }),
+            // GitHub stops after MAX_SEARCH_RESULTS.
+            next: (end < total.min(MAX_SEARCH_RESULTS)).then(|| (n + 1).to_string()),
+        }
+    }
+
+    /// Runs `fetch_all` over the numbered pages, returning an error on page `fail_at`.
+    fn fetch_numbered(total: usize, fail_at: Option<usize>) -> (SearchOutcome, usize) {
+        let calls = std::cell::Cell::new(0);
+        let outcome = futures::executor::block_on(fetch_all(|after| {
+            let n: usize = after.map_or(0, |a| a.parse().unwrap());
+            assert_eq!(n, calls.get(), "pages are fetched in order");
+            calls.set(n + 1);
+            async move {
+                if fail_at == Some(n) {
+                    Err(AppError::Network("offline".into()))
+                } else {
+                    Ok(numbered_page(n, total))
+                }
+            }
+        }));
+        (outcome, calls.get())
+    }
+
+    #[test]
+    fn fetches_every_page() {
+        let (outcome, calls) = fetch_numbered(250, None);
+        let result = outcome.result.unwrap();
+        assert_eq!(calls, 3);
+        assert_eq!(result.items.len(), 250);
+        assert_eq!(result.items[249].id, "249");
+        assert_eq!((result.total_count, result.truncated), (250, false));
+        assert_eq!(outcome.cost, 18);
+        assert_eq!(outcome.rate_limit.unwrap().remaining, 5000 - 18);
+
+        // Nothing more is requested when everything fits on one page.
+        for total in [0, 1, 100] {
+            assert_eq!(fetch_numbered(total, None).1, 1, "{total} items");
         }
     }
 
     #[test]
-    fn merges_queries_without_duplicates_and_adds_tags() {
-        let merged = merge(vec![
-            (
-                Some("me".into()),
-                page(
-                    2,
-                    vec![
-                        item("a", "2026-12-01T00:00:00Z"),
-                        item("b", "2026-12-03T00:00:00Z"),
-                    ],
-                ),
-            ),
-            (
-                Some("review requested".into()),
-                page(
-                    2,
-                    vec![
-                        item("b", "2026-12-03T00:00:00Z"),
-                        item("c", "2026-12-02T00:00:00Z"),
-                    ],
-                ),
-            ),
-            (None, page(1, vec![item("c", "2026-12-02T00:00:00Z")])),
-        ]);
+    fn stops_at_the_search_limit() {
+        let (outcome, calls) = fetch_numbered(1300, None);
+        let result = outcome.result.unwrap();
+        assert_eq!(calls, 10);
+        assert_eq!(result.items.len(), MAX_SEARCH_RESULTS);
+        assert_eq!((result.total_count, result.truncated), (1300, true));
 
-        let ids: Vec<_> = merged.items.iter().map(|i| i.id.as_str()).collect();
+        // Exactly at the limit, nothing is missing.
+        let (outcome, _) = fetch_numbered(1000, None);
+        assert!(!outcome.result.unwrap().truncated);
+    }
+
+    #[test]
+    fn failing_midway_fails_the_search_but_counts_the_points() {
+        let (outcome, _) = fetch_numbered(250, Some(2));
+        assert_eq!(outcome.result, Err(AppError::Network("offline".into())));
+        assert_eq!(outcome.cost, 12);
+        assert_eq!(outcome.rate_limit.unwrap().remaining, 5000 - 12);
+    }
+
+    #[test]
+    fn drops_items_repeated_on_the_next_page() {
+        let outcome = futures::executor::block_on(fetch_all(|after| async move {
+            let (ids, next) = match after {
+                None => (["a", "b"], Some("2".to_string())),
+                Some(_) => (["b", "c"], None),
+            };
+            Ok(SearchPage {
+                total_count: 4,
+                received: 2,
+                items: ids.iter().map(|id| item(id, "")).collect(),
+                rate_limit: None,
+                next,
+            })
+        }));
+        let result = outcome.result.unwrap();
+        let ids: Vec<_> = result.items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert!(!result.truncated);
+    }
+
+    #[test]
+    fn reads_where_the_next_page_starts() {
+        let body = |info: &str| {
+            format!(
+                r#"{{"data":{{"rateLimit":null,"search":{{"issueCount":0,"pageInfo":{info},"nodes":[]}}}}}}"#
+            )
+        };
+        let next = |info: &str| parse_response(&body(info)).unwrap().next;
         assert_eq!(
-            ids,
-            ["b", "c", "a"],
-            "deduplicated, most recently updated first"
+            next(r#"{"hasNextPage":true,"endCursor":"c1"}"#).as_deref(),
+            Some("c1")
         );
-        let tags: Vec<_> = merged.items.iter().map(|i| i.tags.clone()).collect();
-        assert_eq!(
-            tags,
-            vec![
-                vec!["me", "review requested"],
-                vec!["review requested"],
-                vec!["me"]
-            ]
-        );
-        assert_eq!(merged.count_label, "3");
-    }
-
-    #[test]
-    fn keeps_the_newest_state_of_a_duplicated_item() {
-        let mut newer = item("a", "2026-12-02T00:00:00Z");
-        newer.title = "new".into();
-        let merged = merge(vec![
-            (
-                Some("x".into()),
-                page(1, vec![item("a", "2026-12-01T00:00:00Z")]),
-            ),
-            (Some("y".into()), page(1, vec![newer])),
-        ]);
-        assert_eq!(merged.items[0].title, "new");
-        assert_eq!(merged.items[0].tags, vec!["x", "y"]);
-    }
-
-    #[test]
-    fn shows_total_count_for_a_single_truncated_query() {
-        let merged = merge(vec![(
-            None,
-            page(305, vec![item("a", "2026-12-01T00:00:00Z")]),
-        )]);
-        assert_eq!(merged.count_label, "1 / 305");
-    }
-
-    #[test]
-    fn shows_plus_for_multiple_queries_when_any_is_truncated() {
-        let merged = merge(vec![
-            (None, page(150, vec![item("a", "2026-12-01T00:00:00Z")])),
-            (None, page(1, vec![item("b", "2026-12-01T00:00:00Z")])),
-        ]);
-        assert_eq!(merged.count_label, "2+");
-    }
-
-    #[test]
-    fn empty_results_count_zero() {
-        assert_eq!(merge(vec![]).count_label, "0");
-        assert_eq!(merge(vec![(None, page(0, vec![]))]).count_label, "0");
+        assert_eq!(next(r#"{"hasNextPage":false,"endCursor":"c1"}"#), None);
+        for query in [ISSUE_QUERY, PR_QUERY] {
+            assert!(query.contains("after: $after") && query.contains("hasNextPage endCursor"));
+        }
     }
 
     #[test]

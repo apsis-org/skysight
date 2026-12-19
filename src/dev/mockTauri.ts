@@ -5,7 +5,12 @@
  */
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { type FilterableItem, matchesFilters } from "../lib/columnFilter";
+import { CONDITION_OPTIONS } from "../lib/repoPicker";
+import { viewFilterValues } from "../lib/views";
 import type {
+  Condition,
+  FilterChoices,
   Item_Serialize as Item,
   ItemKind,
   Label,
@@ -16,6 +21,8 @@ import type {
   SectionSummary_Serialize as SectionSummary,
   Selection,
   Status_Serialize as Status,
+  View,
+  ViewSummary_Serialize as ViewSummary,
 } from "../bindings";
 
 const HOUR = 60 * 60 * 1000;
@@ -99,8 +106,34 @@ function project(owner: string, number: number, title: string): Project {
 
 const VIEWER = "ren-okabe";
 const ORG = "harbor-works";
+/** An org with more issues than GitHub returns per search, to check long lists. */
+const BIG_ORG = "tidal-labs";
+const SEARCH_LIMIT = 1000;
+const BIG_ORG_TOTAL = 1240;
+
+const BIG_LABELS = Object.values(L);
+
+const BIG_ISSUES: Item[] = Array.from({ length: SEARCH_LIMIT }, (_, i) =>
+  item(
+    `${BIG_ORG}/${["harbor", "buoy", "current"][i % 3]}`,
+    BIG_ORG_TOTAL - i,
+    `Task ${i + 1}: check the tide gauge readings`,
+    {
+      author: person(["mika-sato", "jonas-weber", VIEWER][i % 3]),
+      labels: [
+        BIG_LABELS[i % BIG_LABELS.length],
+        BIG_LABELS[(i * 5 + 1) % BIG_LABELS.length],
+      ].filter((label, at, all) => all.indexOf(label) === at),
+      commentCount: i % 7,
+      assignees: i % 4 === 0 ? [person(VIEWER)] : [],
+      updatedAgo: (i + 1) * HOUR,
+      createdAgo: (i + 30) * HOUR,
+    },
+  ),
+);
 
 const ISSUES: Record<string, Item[]> = {
+  [BIG_ORG]: BIG_ISSUES,
   [VIEWER]: [
     item(`${VIEWER}/dotfiles`, 42, "zsh startup now takes over 1 second", {
       labels: [L.perf, L.bug],
@@ -152,7 +185,6 @@ const ISSUES: Record<string, Item[]> = {
         { title: "Platform roadmap", url: `https://github.com/orgs/${ORG}/projects/3` },
         { title: "Incident follow-ups", url: `https://github.com/orgs/${ORG}/projects/5` },
       ],
-      tags: ["Mine"],
     }),
     item(`${ORG}/dock-api`, 498, "Rate limit headers are missing on 429 responses", {
       author: person("jonas-weber"),
@@ -161,7 +193,6 @@ const ISSUES: Record<string, Item[]> = {
       assignees: [person(VIEWER)],
       updatedAgo: 3 * HOUR,
       createdAgo: 6 * DAY,
-      tags: ["Mine"],
     }),
     item(`${ORG}/dock-web`, 1203, "Invoice PDF dates are off by one day (time zone)", {
       author: person("aoi-nakamura"),
@@ -171,7 +202,6 @@ const ISSUES: Record<string, Item[]> = {
       updatedAgo: 6 * HOUR,
       createdAgo: 4 * DAY,
       linked: [linked(`${ORG}/dock-web`, 1207, "Format invoice dates in the account time zone")],
-      tags: ["Mine"],
     }),
     item(`${ORG}/dock-web`, 1188, "Dark mode: chart tooltips are unreadable", {
       author: person("jonas-weber"),
@@ -186,7 +216,6 @@ const ISSUES: Record<string, Item[]> = {
       updatedAgo: 18 * DAY,
       createdAgo: 60 * DAY,
       milestone: "Q1 2027",
-      tags: ["Mine"],
     }),
     item(`${ORG}/infra`, 77, "Upgrade the staging DB to Postgres 17", {
       author: person("mika-sato"),
@@ -243,7 +272,6 @@ const PRS: Record<string, Item[]> = {
       headRef: "fix/webhook-idempotency",
       checks: "FAILURE",
       linked: [linked(`${ORG}/dock-api`, 512, "Webhook retries create duplicate orders")],
-      tags: ["Mine"],
     }),
     item(`${ORG}/dock-web`, 1207, "Format invoice dates in the account time zone", {
       isPullRequest: true,
@@ -259,7 +287,6 @@ const PRS: Record<string, Item[]> = {
       headRef: "fix/invoice-timezone",
       checks: "SUCCESS",
       linked: [linked(`${ORG}/dock-web`, 1203, "Invoice PDF dates are off by one day (time zone)")],
-      tags: ["Mine"],
     }),
     item(`${ORG}/dock-web`, 1209, "Support dark mode in chart tooltips", {
       isPullRequest: true,
@@ -277,7 +304,6 @@ const PRS: Record<string, Item[]> = {
       baseRef: "main",
       headRef: "jonas/tooltip-dark",
       checks: "PENDING",
-      tags: ["Review requested"],
     }),
     item(`${ORG}/dock-web`, 1196, "Bump vite from 7.3.1 to 8.0.16", {
       isPullRequest: true,
@@ -292,7 +318,6 @@ const PRS: Record<string, Item[]> = {
       baseRef: "main",
       headRef: "dependabot/npm_and_yarn/vite-8.0.16",
       checks: "SUCCESS",
-      tags: ["Review requested"],
     }),
     item(`${ORG}/infra`, 80, "Upgrade staging database to Postgres 17", {
       isPullRequest: true,
@@ -310,7 +335,6 @@ const PRS: Record<string, Item[]> = {
       deletions: 9,
       baseRef: "main",
       headRef: "mika/pg17",
-      tags: ["Review requested"],
     }),
   ],
 };
@@ -327,6 +351,11 @@ const REPOS: Record<string, RepoInfo[]> = {
     { name: "dock-web", isPrivate: true, isArchived: false },
     { name: "infra", isPrivate: true, isArchived: false },
   ],
+  [BIG_ORG]: [
+    { name: "buoy", isPrivate: false, isArchived: false },
+    { name: "current", isPrivate: false, isArchived: false },
+    { name: "harbor", isPrivate: false, isArchived: false },
+  ],
   "lantern-oss": [
     { name: "lantern", isPrivate: false, isArchived: false },
     { name: "lantern-docs", isPrivate: false, isArchived: false },
@@ -334,68 +363,159 @@ const REPOS: Record<string, RepoInfo[]> = {
   "old-team": [{ name: "legacy", isPrivate: true, isArchived: true }],
 };
 
-const sections: SectionSummary[] = [
+type Views = Record<ItemKind, View[]>;
+
+function view(name: string, conditions: Condition[], rest: Partial<View> = {}): View {
+  return {
+    name,
+    allRepos: true,
+    repos: [],
+    conditions,
+    labels: [],
+    authors: [],
+    assignees: [],
+    reviewers: [],
+    projects: [],
+    noProject: false,
+    ...rest,
+  };
+}
+
+const owners: { id: string; isViewer: boolean; hidden: boolean; views: Views }[] = [
   {
     id: VIEWER,
-    title: VIEWER,
     isViewer: true,
-    selection: { allRepos: true, repos: [], conditions: ["all"] },
     hidden: false,
-    issuesCount: String(ISSUES[VIEWER].length),
-    prsCount: String(PRS[VIEWER].length),
-    hasError: false,
+    views: { issues: [view("All open", ["all"])], prs: [view("All open", ["all"])] },
   },
   {
     id: ORG,
-    title: ORG,
     isViewer: false,
-    selection: {
-      allRepos: true,
-      repos: [],
-      conditions: ["author", "assignee", "reviewRequested"],
+    hidden: false,
+    views: {
+      issues: [
+        view("My issues", ["author", "assignee"]),
+        view("Bugs", ["all"], { labels: ["bug"] }),
+        view("No project", ["all"], { noProject: true }),
+      ],
+      prs: [
+        view("Created by me", ["author"]),
+        view("To review", ["reviewRequested"]),
+        view("Mine and to review", ["author", "reviewRequested"]),
+      ],
     },
-    hidden: false,
-    issuesCount: String(ISSUES[ORG].length),
-    prsCount: String(PRS[ORG].length),
-    hasError: false,
   },
   {
-    id: "lantern-oss",
-    title: "lantern-oss",
+    id: BIG_ORG,
     isViewer: false,
-    selection: null,
     hidden: false,
-    issuesCount: null,
-    prsCount: null,
-    hasError: false,
+    views: {
+      issues: [view("All open", ["all"]), view("Urgent", ["all"], { labels: [L.urgent.name] })],
+      prs: [],
+    },
   },
-  {
-    id: "old-team",
-    title: "old-team",
-    isViewer: false,
-    selection: null,
-    hidden: true,
-    issuesCount: null,
-    prsCount: null,
-    hasError: false,
-  },
+  { id: "lantern-oss", isViewer: false, hidden: false, views: { issues: [], prs: [] } },
+  { id: "old-team", isViewer: false, hidden: true, views: { issues: [], prs: [] } },
 ];
 
 const fetchedAt = Date.now() - 2 * 60 * 1000;
 
-function sectionData(id: string, kind: ItemKind): SectionData {
-  const items = (kind === "issues" ? ISSUES : PRS)[id] ?? [];
-  const prefix = kind === "issues" ? "is:issue" : "is:pr";
+/** Names of the first views, as on the Rust side. */
+const CONDITION_NAMES = Object.fromEntries(
+  CONDITION_OPTIONS.map(({ value, label }) => [value, label]),
+) as Record<Condition, string>;
+
+const MARKERS: Record<Condition, string> = {
+  all: "All",
+  author: "Author",
+  assignee: "Assignee",
+  reviewRequested: "Reviewer",
+};
+
+function meets(target: Item, condition: Condition): boolean {
+  switch (condition) {
+    case "all":
+      return true;
+    case "author":
+      return target.author?.login === VIEWER;
+    case "assignee":
+      return target.assignees.some((p) => p.login === VIEWER);
+    case "reviewRequested":
+      return target.reviewers.some((r) => r.name === VIEWER);
+  }
+}
+
+/** Rows of a view, put together the same way as on the Rust side (except that names are case-sensitive here). */
+function viewItems(owner: string, kind: ItemKind, target: View) {
+  const fetched = ((kind === "issues" ? ISSUES : PRS)[owner] ?? [])
+    .filter((i) => target.allRepos || target.repos.includes(i.repository.split("/")[1]))
+    .map((i) => ({ ...i, matched: target.conditions.filter((c) => meets(i, c)) }))
+    .filter((i) => i.matched.length > 0)
+    .map(({ matched, ...i }) => ({
+      ...i,
+      tags: target.conditions.length > 1 ? matched.map((c) => MARKERS[c]) : [],
+    }));
+  const values = viewFilterValues(target);
+  const filters = Object.fromEntries(
+    Object.entries(values).map(([column, names]) => [column, new Set(names)]),
+  );
+  const items = fetched.filter((i: FilterableItem) => matchesFilters(i, filters));
+  return {
+    items: items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    fetchedCount: fetched.length,
+    truncated: owner === BIG_ORG && kind === "issues",
+    narrowed: Object.values(values).some((names) => names.length > 0),
+  };
+}
+
+function summarize(owner: string, kind: ItemKind, target: View): ViewSummary {
+  const { items, truncated, narrowed } = viewItems(owner, kind, target);
+  const count = !truncated
+    ? String(items.length)
+    : narrowed
+      ? `${items.length}+`
+      : `${items.length} / ${BIG_ORG_TOTAL}`;
+  return { view: target, count, hasError: false };
+}
+
+function listSections(): SectionSummary[] {
+  return owners.map(({ id, isViewer, hidden, views }) => ({
+    id,
+    title: id,
+    isViewer,
+    hidden,
+    issues: views.issues.map((v) => summarize(id, "issues", v)),
+    prs: views.prs.map((v) => summarize(id, "prs", v)),
+  }));
+}
+
+function sectionData(id: string, kind: ItemKind, name: string): SectionData {
+  const target = owners.find((o) => o.id === id)?.views[kind].find((v) => v.name === name);
+  if (!target) throw new Error(`mockTauri: unknown view ${name}`);
+  const { items, fetchedCount, truncated } = viewItems(id, kind, target);
   return {
     sectionId: id,
-    title: id,
     kind,
-    queries: [`${prefix} is:open user:${id}`],
+    view: name,
     repoOrder: [],
-    items: [...items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
-    countLabel: String(items.length),
+    items,
+    fetchedCount,
+    truncated,
     error: null,
     fetchedAt,
+  };
+}
+
+function filterChoices(owner: string, kind: ItemKind): FilterChoices {
+  const items = (kind === "issues" ? ISSUES : PRS)[owner] ?? [];
+  const unique = (names: string[]) => [...new Set(names)].sort((a, b) => a.localeCompare(b));
+  const labels = new Map(items.flatMap((i) => i.labels).map((label) => [label.name, label]));
+  return {
+    labels: [...labels.values()].sort((a, b) => a.name.localeCompare(b.name)),
+    authors: unique(items.map((i) => i.author?.login ?? "ghost")),
+    assignees: unique(items.flatMap((i) => i.assignees.map((p) => p.login))),
+    reviewers: unique(items.flatMap((i) => i.reviewers.map((reviewer) => reviewer.name))),
+    projects: unique(items.flatMap((i) => i.projects.map((p) => p.title))),
   };
 }
 
@@ -421,9 +541,9 @@ type Args = Record<string, unknown> | undefined;
 function handle(cmd: string, args: Args): unknown {
   switch (cmd) {
     case "list_sections":
-      return sections;
+      return listSections();
     case "get_section":
-      return sectionData(String(args?.id), args?.kind as ItemKind);
+      return sectionData(String(args?.id), args?.kind as ItemKind, String(args?.view));
     case "get_status":
       // Return a new object each time so the UI re-renders after updates.
       return { ...status };
@@ -433,15 +553,48 @@ function handle(cmd: string, args: Args): unknown {
     case "open_url":
     case "restart_app":
       return null;
-    case "save_selection": {
-      const section = sections.find((s) => s.id === args?.owner);
-      if (section) section.selection = (args?.selection as Selection | null) ?? null;
+    case "get_filter_choices":
+      return filterChoices(String(args?.owner), args?.kind as ItemKind);
+    case "set_up_owner": {
+      const owner = owners.find((o) => o.id === args?.owner);
+      const selection = args?.selection as Selection;
+      const first = (conditions: Condition[]) =>
+        conditions.length > 0
+          ? [
+              view(conditions.map((c) => CONDITION_NAMES[c]).join(", "), conditions, {
+                allRepos: selection.allRepos,
+                repos: selection.repos,
+              }),
+            ]
+          : [];
+      if (owner) {
+        owner.views = {
+          issues: first(selection.conditions.filter((c) => c !== "reviewRequested")),
+          prs: first(selection.conditions),
+        };
+      }
+      void emit("sections-changed", null);
+      return null;
+    }
+    case "save_view": {
+      const views = owners.find((o) => o.id === args?.owner)?.views[args?.kind as ItemKind];
+      const index = views?.findIndex((v) => v.name === args?.original) ?? -1;
+      const saved = args?.view as View;
+      if (index >= 0) views?.splice(index, 1, saved);
+      else views?.push(saved);
+      void emit("sections-changed", null);
+      return null;
+    }
+    case "delete_view": {
+      const owner = owners.find((o) => o.id === args?.owner);
+      const kind = args?.kind as ItemKind;
+      if (owner) owner.views[kind] = owner.views[kind].filter((v) => v.name !== args?.name);
       void emit("sections-changed", null);
       return null;
     }
     case "set_hidden": {
-      const section = sections.find((s) => s.id === args?.owner);
-      if (section) section.hidden = Boolean(args?.hidden);
+      const owner = owners.find((o) => o.id === args?.owner);
+      if (owner) owner.hidden = Boolean(args?.hidden);
       void emit("sections-changed", null);
       return null;
     }

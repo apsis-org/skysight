@@ -67,12 +67,11 @@ export function RefreshIcon({ spinning = false }: { spinning?: boolean }) {
   );
 }
 
-/** Repository (choose which repositories to fetch). */
-export function RepoIcon() {
+/** Add (+). */
+export function PlusIcon() {
   return (
-    <Icon>
-      <path d="M3.25 12.25V3.5a1.75 1.75 0 0 1 1.75-1.75h7.75v9.5H5a1.75 1.75 0 0 0-1.75 1.75z" />
-      <path d="M3.25 12.25A1.75 1.75 0 0 0 5 14h7.75v-2.75M6 4.75h4" />
+    <Icon size={14}>
+      <path d="M8 3v10M3 8h10" />
     </Icon>
   );
 }
