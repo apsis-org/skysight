@@ -198,7 +198,7 @@ export function ItemRow({
   edgeHidden?: boolean;
   /** Whether to wrap and show all labels instead of collapsing into "+N" (title wrapping is CSS-only). */
   wrapLabels?: boolean;
-  /** Whether to show the repository name before the title (while searching by number, to tell apart the same number in different repositories). */
+  /** Whether to show the repository name before the title (when the list spans multiple repositories, to tell their rows apart). */
   showRepo?: boolean;
   /**
    * Whether to reserve a fixed-width tag slot (CSS `--tag-slot`) before the title. True when any row in the list has a tag.
