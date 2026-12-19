@@ -911,7 +911,7 @@ function isConnectionError(error: AppError): boolean {
  */
 const POLL_INTERVAL_CHOICES = [5, 10, 15, 20, 30, 45, 60];
 
-/** Status display at the bottom of the screen (remaining rate limit, auto-refresh interval, etc.). */
+/** Status display at the bottom of the screen (API usage, auto-refresh interval, etc.). */
 function StatusBar({
   status,
   onPollIntervalChange,
@@ -927,29 +927,31 @@ function StatusBar({
     : [...POLL_INTERVAL_CHOICES, status.pollIntervalMinutes].sort((a, b) => a - b);
   const rateLimit = status.rateLimit;
   const resetAt = rateLimit ? Date.parse(rateLimit.resetAt) : Number.NaN;
-  const consumed = `${status.totalCost.toLocaleString()} points used since launch`;
   // Show the share used as a meter (grows as it nears the limit; colored when little is left).
   const usedRatio =
     rateLimit && rateLimit.limit > 0
       ? Math.min(1, Math.max(0, 1 - rateLimit.remaining / rateLimit.limit))
       : 0;
+  // One rounded value for both the meter and the text, so they always agree.
+  const usedPercent = Math.round(usedRatio * 100);
   return (
     <footer className="statusbar">
       {rateLimit && (
         <span
           className="rate"
-          title={
-            Number.isNaN(resetAt)
-              ? consumed
-              : `Resets to ${rateLimit.limit.toLocaleString()} at ${new Date(resetAt).toLocaleTimeString()} (${consumed})`
-          }
+          title={[
+            `${rateLimit.remaining.toLocaleString()} of ${rateLimit.limit.toLocaleString()} points left this hour.`,
+            ...(Number.isNaN(resetAt)
+              ? []
+              : [`Resets at ${new Date(resetAt).toLocaleTimeString()}.`]),
+            `${status.totalCost.toLocaleString()} points used since launch.`,
+          ].join(" ")}
         >
           <span className={`meter${usedRatio > 0.8 ? " low" : ""}`} aria-hidden="true">
-            <span style={{ inlineSize: `${Math.round(usedRatio * 100)}%` }} />
+            <span style={{ inlineSize: `${usedPercent}%` }} />
           </span>
-          {/* The limit is points per hour. Also show the window and the time it resets. */}
-          API remaining {rateLimit.remaining.toLocaleString()} / {rateLimit.limit.toLocaleString()}{" "}
-          per hour
+          {/* Show only the share used: raw points look like a count of issues / PRs. They are in the tooltip, with the unit. */}
+          GitHub API usage {usedPercent}%
           {!Number.isNaN(resetAt) &&
             ` · resets ${new Date(resetAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`}
         </span>
