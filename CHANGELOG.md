@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.0](https://github.com/apsis-org/skysight/compare/v1.1.0...v1.2.0) (2026-12-19)
+
+
+### Features
+
+* Show API usage as a percentage in the status bar ([3bcbeb5](https://github.com/apsis-org/skysight/commit/3bcbeb59e2c6d8f194ea5dc9997040ea7e9ead79))
+* 下のバーの API 残量を使用率（%）の表示に変える ([c3dc78a](https://github.com/apsis-org/skysight/commit/c3dc78a8683e269ac4312bc7a878250798ab6130))
+
 ## [1.1.0](https://github.com/apsis-org/skysight/compare/v1.0.0...v1.1.0) (2026-12-12)
 
 
