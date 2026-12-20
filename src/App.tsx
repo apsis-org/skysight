@@ -10,6 +10,7 @@ import {
 } from "react";
 import {
   type AppError,
+  type EditField,
   type Item_Serialize as Item,
   type ItemKind,
   type SectionData_Serialize as SectionData,
@@ -18,6 +19,7 @@ import {
   type ViewSummary_Serialize as ViewSummary,
   commands,
 } from "./bindings";
+import { type CellEdit, CellEditor } from "./components/CellEditor";
 import { ColumnMenu } from "./components/ColumnMenu";
 import { ChevronIcon, RefreshIcon } from "./components/Icons";
 import { ColumnFilter } from "./components/ColumnFilter";
@@ -29,12 +31,15 @@ import { RepoSidebar } from "./components/RepoSidebar";
 import { SectionTabs } from "./components/SectionTabs";
 import { ShortcutsMenu } from "./components/ShortcutsMenu";
 import { TabMenu } from "./components/TabMenu";
+import { UndoToast } from "./components/UndoToast";
 import { ViewBar } from "./components/ViewBar";
 import { useColumnSettings } from "./hooks/useColumnSettings";
 import { useFocusWrap } from "./hooks/useFocusWrap";
 import { useKeyboard } from "./hooks/useKeyboard";
+import { useLatest } from "./hooks/useLatest";
 import { useNow } from "./hooks/useNow";
 import { useSkysight } from "./hooks/useSkysight";
+import { indexAfterRemoval } from "./lib/cellEdit";
 import {
   type ColumnId,
   type ColumnWidths,
@@ -193,6 +198,8 @@ function SectionPane({
   now,
   refreshing,
   keyboardEnabled,
+  editing,
+  onEditCell,
   onKindChange,
   onStepSection,
   onSelectView,
@@ -211,8 +218,11 @@ function SectionPane({
   kind: ItemKind;
   now: Date;
   refreshing: boolean;
-  /** While a dialog is open, the list's keyboard shortcuts are disabled. */
+  /** While a dialog or the cell editor is open, the list's keyboard shortcuts are disabled. */
   keyboardEnabled: boolean;
+  /** The cell whose editor is open. */
+  editing: CellEdit | null;
+  onEditCell: (edit: CellEdit) => void;
   onKindChange: (kind: ItemKind) => void;
   onStepSection: (delta: 1 | -1) => void;
   onSelectView: (name: string) => void;
@@ -549,6 +559,15 @@ function SectionPane({
     setDetailOpen(true);
   }, []);
 
+  /** Select `item`'s row and open the editor of one of its cells. */
+  const editCell = useCallback(
+    (item: Item, field: EditField, anchor: HTMLElement) => {
+      setSelectedId(item.id);
+      onEditCell({ owner, kind, item, field, anchor });
+    },
+    [onEditCell, owner, kind],
+  );
+
   const selectItem = useCallback((item: Item) => setSelectedId(item.id), []);
 
   /** The row shown in the detail panel (the selected row; closes if filtering removes it from the list). */
@@ -568,6 +587,39 @@ function SectionPane({
       setSelectedId(item.id);
     }
   };
+
+  /** The row whose cell was edited last, and where it is. */
+  const editedRow = useRef<{ id: string; index: number } | null>(null);
+  const editingId = editing?.item.id ?? null;
+  const wasEditing = useRef(false);
+  const focusListRef = useLatest(focusList);
+  useEffect(() => {
+    if (editingId !== null) {
+      wasEditing.current = true;
+    } else if (wasEditing.current) {
+      wasEditing.current = false;
+      focusListRef.current();
+    }
+  }, [editingId, focusListRef]);
+
+  // The change may make the edited row leave the view. Then select the row that took its place, so j / k continue from there.
+  useEffect(() => {
+    if (editingId !== null && editedRow.current?.id !== editingId) {
+      editedRow.current = { id: editingId, index: 0 };
+    }
+    const edited = editedRow.current;
+    if (!edited) return;
+    if (edited.id !== selectedId) {
+      editedRow.current = null;
+    } else if (selectedIndex >= 0) {
+      edited.index = selectedIndex;
+    } else if (editingId === null) {
+      editedRow.current = null;
+      // Don't take focus from another control.
+      focusSelected.current = document.activeElement === document.body;
+      setSelectedId(visibleItems[indexAfterRemoval(edited.index, visibleItems.length)]?.id ?? null);
+    }
+  }, [editingId, selectedId, selectedIndex, visibleItems]);
 
   useKeyboard((action) => {
     switch (action.kind) {
@@ -799,6 +851,8 @@ function SectionPane({
                       onSelect={selectItem}
                       onOpen={openDetail}
                       onOpenLinked={open}
+                      onEdit={editCell}
+                      editingField={editing?.item.id === item.id ? editing.field : null}
                       tagSlot={hasTags}
                     />
                   ))}
@@ -1083,6 +1137,8 @@ export default function App() {
   const pickerSection = sky.sections?.find((section) => section.id === picker?.owner) ?? null;
   const pickerOpen = picker !== null && pickerSection !== null;
   const refocusViewRef = useRef(false);
+  /** The cell being edited, and the list it is in. Kept here so the editor stays open whatever happens to the row. */
+  const [cellEdit, setCellEdit] = useState<CellEdit | null>(null);
   const active = sky.activeSection;
   const activeView = sky.activeView;
 
@@ -1094,8 +1150,16 @@ export default function App() {
     });
   };
 
-  // Show only one app-wide error. Priority: settings → connection → actions.
-  const banner = sky.status?.configError ?? sky.status?.connectionError ?? sky.error;
+  const openEditorUrl = async (url: string) => {
+    const result = await commands.openUrl(url);
+    if (result.status === "error") sky.setError(result.error);
+  };
+
+  // Show only one app-wide error. Priority: failed changes (otherwise the value would go back without explanation) →
+  // settings → connection → other actions.
+  const editError =
+    sky.error?.kind === "edit" || sky.error?.kind === "missingProjectScope" ? sky.error : null;
+  const banner = editError ?? sky.status?.configError ?? sky.status?.connectionError ?? sky.error;
   const noSections = sky.allSections !== null && sky.allSections.length === 0;
   const allHidden = !noSections && sky.sections !== null && sky.sections.length === 0;
 
@@ -1177,7 +1241,9 @@ export default function App() {
           kind={sky.kind}
           now={now}
           refreshing={sky.refreshing}
-          keyboardEnabled={!pickerOpen}
+          keyboardEnabled={!pickerOpen && !cellEdit}
+          editing={cellEdit}
+          onEditCell={setCellEdit}
           onKindChange={sky.setKind}
           onStepSection={sky.stepSection}
           onSelectView={sky.selectView}
@@ -1206,6 +1272,25 @@ export default function App() {
           onDeleteView={(kind, name) => sky.deleteView(pickerSection.id, kind, name)}
         />
       )}
+
+      {cellEdit && (
+        <CellEditor
+          key={`${cellEdit.item.id}:${cellEdit.field}`}
+          edit={cellEdit}
+          onClose={(delta) => {
+            setCellEdit(null);
+            const { owner, kind, item, field } = cellEdit;
+            void sky.editItem(owner, kind, item, field, delta);
+          }}
+          onOpenUrl={(url) => void openEditorUrl(url)}
+        />
+      )}
+
+      <UndoToast
+        notice={sky.undoNotice}
+        onUndo={(change) => void sky.undoEdit(change)}
+        onDismiss={sky.dismissUndo}
+      />
 
       {sky.status && (
         <StatusBar

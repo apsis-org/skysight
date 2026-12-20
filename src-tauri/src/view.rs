@@ -328,6 +328,7 @@ mod tests {
             result: None,
             error: Some(AppError::Query("bad".into())),
             fetched_at: 0.0,
+            result_at: 0.0,
         };
         let mut searches = vec![search(None, failed)];
         let result = build(&View::default(), &searches);

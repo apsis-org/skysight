@@ -27,6 +27,7 @@ macro_rules! common_fields {
         comments { totalCount }
         assignees(first: 100) { nodes { login avatarUrl(size: 40) } }
         milestone { title }
+        viewerCanLabel viewerCanAssign
 "
     };
 }
@@ -215,6 +216,10 @@ pub struct Item {
     /// CI status of the PR's latest commit (`SUCCESS` / `FAILURE` / `ERROR` / `PENDING` / `EXPECTED`).
     /// `None` for PRs without CI and for issues.
     pub checks: Option<String>,
+    /// Whether you have permission to change the labels.
+    pub can_label: bool,
+    /// Whether you have permission to change the assignees.
+    pub can_assign: bool,
 }
 
 /// Rate limit status.
@@ -272,8 +277,11 @@ struct Response {
 }
 
 #[derive(Deserialize)]
-struct GraphQlError {
-    message: String,
+pub struct GraphQlError {
+    /// e.g. `INSUFFICIENT_SCOPES`, `NOT_FOUND`.
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    pub message: String,
 }
 
 #[derive(Deserialize)]
@@ -322,6 +330,10 @@ struct Node {
     closing_issues_references: Option<Connection<LinkedNode>>,
     project_items: Option<Connection<ProjectItemNode>>,
     commits: Option<Connection<CommitNode>>,
+    #[serde(default)]
+    viewer_can_label: bool,
+    #[serde(default)]
+    viewer_can_assign: bool,
 }
 
 #[derive(Deserialize)]
@@ -554,6 +566,8 @@ impl Node {
                 .next()
                 .and_then(|c| c.commit.status_check_rollup)
                 .map(|r| r.state),
+            can_label: self.viewer_can_label,
+            can_assign: self.viewer_can_assign,
         })
     }
 }
@@ -643,12 +657,28 @@ where
     }
 }
 
+/// A response from GitHub.
+pub struct Reply {
+    pub body: String,
+    /// Scopes of the token. `None` for tokens that have no scopes (fine-grained tokens, for example).
+    pub scopes: Option<String>,
+}
+
 /// Sends a GraphQL query and returns the response body. 401 becomes `NotLoggedIn` (the caller refetches the token).
 async fn post(
     client: &reqwest::Client,
     token: &str,
     body: &serde_json::Value,
 ) -> Result<String, AppError> {
+    send(client, token, body).await.map(|reply| reply.body)
+}
+
+/// Like `post`, but also returns the token's scopes.
+pub async fn send(
+    client: &reqwest::Client,
+    token: &str,
+    body: &serde_json::Value,
+) -> Result<Reply, AppError> {
     let response = client
         .post(GRAPHQL_URL)
         .bearer_auth(token)
@@ -661,6 +691,11 @@ async fn post(
     if status == reqwest::StatusCode::UNAUTHORIZED {
         return Err(AppError::NotLoggedIn("Token is invalid".into()));
     }
+    let scopes = response
+        .headers()
+        .get("x-oauth-scopes")
+        .and_then(|value| value.to_str().ok())
+        .map(String::from);
     let text = response
         .text()
         .await
@@ -670,7 +705,7 @@ async fn post(
             "GitHub returned {status}: {text}"
         )));
     }
-    Ok(text)
+    Ok(Reply { body: text, scopes })
 }
 
 /// Fetches one page of a search. `kind` changes which fields are fetched (since some are PR only).
@@ -793,9 +828,9 @@ struct RepoConnection {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PageInfo {
-    has_next_page: bool,
-    end_cursor: Option<String>,
+pub struct PageInfo {
+    pub has_next_page: bool,
+    pub end_cursor: Option<String>,
 }
 
 fn parse_viewer(body: &str) -> Result<Viewer, AppError> {
@@ -1395,7 +1430,16 @@ mod tests {
             assert_eq!(query.matches('{').count(), query.matches('}').count());
             assert!(query.contains("assignees") && query.contains("milestone"));
             assert!(query.contains("avatarUrl(size: 40)"));
+            assert!(query.contains("viewerCanLabel") && query.contains("viewerCanAssign"));
         }
+    }
+
+    #[test]
+    fn reads_whether_labels_and_assignees_can_be_changed() {
+        let page = parse_response(FIXTURE).unwrap();
+        assert!(page.items[0].can_label && !page.items[0].can_assign);
+        // Responses without the fields are treated as not editable.
+        assert!(!page.items[1].can_label && !page.items[1].can_assign);
     }
 
     #[test]
@@ -1439,6 +1483,8 @@ mod tests {
             linked: Vec::new(),
             projects: Vec::new(),
             checks: None,
+            can_label: false,
+            can_assign: false,
         }
     }
 

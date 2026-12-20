@@ -1,8 +1,8 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 
 /// Error returned to the frontend. `kind` identifies the type so the frontend can switch what it shows.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", content = "message", rename_all = "camelCase")]
 pub enum AppError {
     /// The `gh` command was not found.
@@ -23,6 +23,12 @@ pub enum AppError {
     /// There is no fetch setting for the given tab (account or org), e.g. it disappeared after the config file was reloaded.
     #[error("Nothing is set up to fetch: {0}")]
     SectionNotFound(String),
+    /// A change to an issue / PR could not be read or saved.
+    #[error("Cannot change the item: {0}")]
+    Edit(String),
+    /// The token lacks the `project` scope, which changing projects needs (`read:project` is not enough).
+    #[error("The token lacks the project scope")]
+    MissingProjectScope,
     /// Tried to open a URL that is not allowed.
     #[error("URL cannot be opened: {0}")]
     UrlNotAllowed(String),

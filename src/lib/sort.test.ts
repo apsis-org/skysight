@@ -28,6 +28,8 @@ const item = (id: string, overrides: Partial<Item> = {}): Item => ({
   linked: [],
   projects: [],
   checks: null,
+  canLabel: false,
+  canAssign: false,
   ...overrides,
 });
 

@@ -7,6 +7,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::cache::SectionId;
 use crate::config::{Selection, View};
+use crate::edit::{Delta, EditChoice, EditField, EditTarget};
 use crate::error::AppError;
 use crate::github::{ItemDetail, ItemKind, RepoInfo};
 use crate::poller::{Engine, SectionData, SectionSummary, Status};
@@ -157,6 +158,40 @@ pub fn set_poll_interval(
     minutes: u32,
 ) -> Result<(), AppError> {
     engine.set_poll_interval(&app, minutes)
+}
+
+/// Labels, people or projects that can be chosen for an issue / PR, and which of them it has now.
+/// `id` is the row's `id` in the list (GraphQL node ID).
+#[tauri::command]
+#[specta::specta]
+pub async fn get_edit_choices(
+    engine: EngineState<'_>,
+    id: String,
+    field: EditField,
+) -> Result<Vec<EditChoice>, AppError> {
+    engine.edit_choices(&id, field).await
+}
+
+/// Changes the labels, assignees or projects of an issue / PR. Returns right away with the ID to pass to `undo_edit`
+/// (`null` if there is nothing to undo). Progress is notified via `section-updated`, and failure via `edit-failed`.
+#[tauri::command]
+#[specta::specta]
+pub fn edit_item(
+    app: AppHandle,
+    engine: EngineState<'_>,
+    target: EditTarget,
+    field: EditField,
+    delta: Delta,
+) -> Result<Option<u32>, AppError> {
+    engine.edit_item(&app, target, field, delta)
+}
+
+/// Undoes a change made with `edit_item`. Returns `true` if the item had already been removed from a project,
+/// so it is added back without its Status and other fields there.
+#[tauri::command]
+#[specta::specta]
+pub fn undo_edit(app: AppHandle, engine: EngineState<'_>, change: u32) -> Result<bool, AppError> {
+    engine.undo_edit(&app, change)
 }
 
 /// Auth status, last updated time, remaining rate limit, and error.

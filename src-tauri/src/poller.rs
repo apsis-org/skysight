@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -16,6 +17,7 @@ use tokio::sync::Notify;
 use crate::auth::TokenStore;
 use crate::cache::{Cache, SectionId, StoredSearch};
 use crate::config::{self, Config, OwnerConfig, QuerySpec, Selection, View};
+use crate::edit::{self, Delta, EditChoice, EditField, EditKey, EditTarget, Outgoing};
 use crate::error::AppError;
 use crate::github::{self, Item, ItemDetail, ItemKind, RateLimit, RepoInfo, SearchOutcome, Viewer};
 use crate::view::{self, FilterChoices, ViewResult};
@@ -32,6 +34,11 @@ const LOW_RATE_LIMIT: u32 = 500;
 const SLOW_DOWN_FACTOR: u32 = 3;
 /// Number of searches fetched concurrently.
 const CONCURRENCY: usize = 4;
+/// How long removing an item from a project is held, so undoing it keeps the item's Status and other fields there.
+/// Slightly longer than the UI offers "Undo" (`UNDO_MS` in `src/components/UndoToast.tsx`).
+const HOLD: Duration = Duration::from_secs(11);
+/// How long quitting waits for changes to be sent.
+const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Results of a tab's searches changed. The frontend refetches the view it shows with `get_section`.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
@@ -50,6 +57,14 @@ pub struct SectionsChanged;
 /// Status such as auth errors, offline, or rate limiting changed. The frontend refetches with `get_status`.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 pub struct StatusChanged;
+
+/// A change could not be saved. The list already shows the value before the change again.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct EditFailed {
+    /// ID returned by `edit_item`. `None` if it was an undo that failed, or the change had been undone.
+    pub change: Option<u32>,
+    pub error: AppError,
+}
 
 /// App-wide status (return value of `get_status`).
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
@@ -183,14 +198,19 @@ fn to_stored(
     previous: Option<Arc<StoredSearch>>,
     started: SystemTime,
 ) -> StoredSearch {
-    let (result, error) = match result {
-        Ok(result) => (Some(Arc::new(result)), None),
-        Err(e) => (previous.and_then(|p| p.result.clone()), Some(e)),
+    let fetched_at = millis(started);
+    let (result, result_at, error) = match result {
+        Ok(result) => (Some(Arc::new(result)), fetched_at, None),
+        Err(e) => match previous {
+            Some(p) => (p.result.clone(), p.result_at, Some(e)),
+            None => (None, fetched_at, Some(e)),
+        },
     };
     StoredSearch {
         result,
         error,
-        fetched_at: millis(started),
+        fetched_at,
+        result_at,
     }
 }
 
@@ -256,7 +276,7 @@ fn tab_order(viewer: Option<&Viewer>, configured: &[String]) -> Vec<(String, boo
         .collect()
 }
 
-/// Fetch lock per search.
+/// Lock per search, or per field being changed.
 type FetchLock = Arc<tokio::sync::Mutex<()>>;
 
 struct ConfigState {
@@ -282,6 +302,22 @@ pub struct Engine {
     viewer: RwLock<Option<Viewer>>,
     /// Locks so the same search is not fetched concurrently.
     fetch_locks: Mutex<HashMap<String, FetchLock>>,
+    /// Locks so changes to the same field of the same item are sent one at a time.
+    edit_locks: Mutex<HashMap<EditKey, FetchLock>>,
+    /// Set while quitting: the UI is going away, so it is no longer notified of changes.
+    quitting: AtomicBool,
+}
+
+/// Returns the lock for `key`, dropping those nobody is holding so they don't pile up.
+fn lock_for<K: std::hash::Hash + Eq>(
+    locks: &Mutex<HashMap<K, FetchLock>>,
+    key: K,
+) -> Result<FetchLock, AppError> {
+    let mut locks = locks
+        .lock()
+        .map_err(|_| AppError::Unexpected("Failed to lock the fetch".into()))?;
+    locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+    Ok(Arc::clone(locks.entry(key).or_default()))
 }
 
 impl Engine {
@@ -327,6 +363,8 @@ impl Engine {
             last_refresh_all: Mutex::new(None),
             viewer: RwLock::new(None),
             fetch_locks: Mutex::new(HashMap::new()),
+            edit_locks: Mutex::new(HashMap::new()),
+            quitting: AtomicBool::new(false),
         })
     }
 
@@ -456,7 +494,8 @@ impl Engine {
             .map_err(|e| AppError::Unexpected(e.to_string()))?
     }
 
-    /// Calls GitHub. If the API returns 401, refetches the token and retries once.
+    /// Calls GitHub. If the API returns 401 or the token lacks the `project` scope, refetches the token and retries once.
+    /// If the scope is still missing, the token is discarded so that the next call uses one refreshed in the meantime.
     async fn with_token<T, F, Fut>(&self, gh_path: Option<String>, call: F) -> Result<T, AppError>
     where
         F: Fn(String) -> Fut,
@@ -464,10 +503,14 @@ impl Engine {
     {
         let token = self.token(gh_path.clone()).await?;
         match call(token).await {
-            Err(AppError::NotLoggedIn(_)) => {
+            Err(AppError::NotLoggedIn(_) | AppError::MissingProjectScope) => {
                 self.tokens.invalidate()?;
                 let token = self.token(gh_path).await?;
-                call(token).await
+                let result = call(token).await;
+                if matches!(result, Err(AppError::MissingProjectScope)) {
+                    self.tokens.invalidate()?;
+                }
+                result
             }
             result => result,
         }
@@ -640,16 +683,6 @@ impl Engine {
         }
     }
 
-    fn fetch_lock(&self, query: &str) -> Result<FetchLock, AppError> {
-        let mut locks = self
-            .fetch_locks
-            .lock()
-            .map_err(|_| AppError::Unexpected("Failed to lock the fetch".into()))?;
-        // Drop the locks nobody is holding, so they don't pile up as views change.
-        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
-        Ok(Arc::clone(locks.entry(query.to_string()).or_default()))
-    }
-
     /// Builds the list of a view. Searches that have no result yet are fetched; the others come from the cache.
     pub async fn get_section(
         &self,
@@ -677,7 +710,7 @@ impl Engine {
                 query: spec.query.clone(),
             };
             let stored = self.fetch_search(app, &search, UNIX_EPOCH).await?;
-            Ok::<_, AppError>((spec, Some(stored)))
+            Ok::<_, AppError>((spec, Some(self.cache.overlay(&stored))))
         }))
         .await?;
 
@@ -709,9 +742,9 @@ impl Engine {
         search: &Search,
         since: SystemTime,
     ) -> Result<Arc<StoredSearch>, AppError> {
-        let lock = self.fetch_lock(&search.query)?;
+        let lock = lock_for(&self.fetch_locks, search.query.clone())?;
         let _guard = lock.lock().await;
-        if let Some(stored) = self.cache.get(&search.query)
+        if let Some(stored) = self.cache.get_fetched(&search.query)
             && stored.fetched_at >= millis(since)
         {
             return Ok(stored);
@@ -723,7 +756,7 @@ impl Engine {
         let outcome = self.search(gh_path, search).await;
         self.record_fetch(app, &outcome, started);
 
-        let previous = self.cache.get(&search.query);
+        let previous = self.cache.get_fetched(&search.query);
         let stored = Arc::new(to_stored(outcome.result, previous, started));
         // Views may have changed during the fetch. Keep the result as long as some view still needs this search.
         // Checked and stored under the config lock, so it can't slip in after unused results were discarded.
@@ -732,7 +765,9 @@ impl Engine {
                 && active_searches(&state.config)
                     .iter()
                     .any(|s| s.query == search.query)
-                && self.cache.put(&search.query, Arc::clone(&stored))
+                && self
+                    .cache
+                    .put(&search.query, Arc::clone(&stored), millis(now()))
         })?;
         if changed {
             let _ = SectionUpdated {
@@ -799,6 +834,172 @@ impl Engine {
             .read_config(|state| active_searches(&state.config))
             .unwrap_or_default();
         self.fetch_searches(app, searches, started).await;
+    }
+
+    // ---- Changing items ----
+
+    /// What can be chosen for a field of an item, with the changes made in the app that GitHub may not show yet.
+    pub async fn edit_choices(
+        &self,
+        item_id: &str,
+        field: EditField,
+    ) -> Result<Vec<EditChoice>, AppError> {
+        let gh_path = self.gh_path()?;
+        let client = &self.client;
+        let started = millis(now());
+        let mut choices = self
+            .with_token(gh_path, |token| async move {
+                edit::fetch_choices(client, &token, item_id, field).await
+            })
+            .await?;
+        self.cache
+            .overlay_choices(&mut choices, &edit::edit_key(item_id, field), started);
+        edit::sort_choices(&mut choices);
+        Ok(choices)
+    }
+
+    /// Shows a change right away and sends it in the background. Returns what to pass to `undo_edit`
+    /// (`None` if there is nothing to undo). Failures are notified via `edit-failed`.
+    pub fn edit_item(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        target: EditTarget,
+        field: EditField,
+        delta: Delta,
+    ) -> Result<Option<u32>, AppError> {
+        let registered = self
+            .cache
+            .with_edits(|edits| edits.register(target.clone(), field, delta))?;
+        self.notify_edited(app, &target);
+        self.send_ready(app, registered.ready);
+        if registered.held {
+            let engine = Arc::clone(self);
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(HOLD).await;
+                if let Ok(ready) = engine
+                    .cache
+                    .with_edits(|edits| edits.release(registered.change))
+                {
+                    engine.send_ready(&app, ready);
+                }
+            });
+        }
+        Ok(registered.change)
+    }
+
+    /// Undoes a change. Returns whether the item's Status and other fields in a project could not be kept.
+    pub fn undo_edit(self: &Arc<Self>, app: &AppHandle, change: u32) -> Result<bool, AppError> {
+        let undone = self.cache.with_edits(|edits| edits.undo(change))?;
+        for target in &undone.targets {
+            self.notify_edited(app, target);
+        }
+        self.send_ready(app, undone.ready);
+        Ok(undone.project_fields_lost)
+    }
+
+    fn notify_edited(&self, app: &AppHandle, target: &EditTarget) {
+        if self.quitting.load(Ordering::Relaxed) {
+            return;
+        }
+        let _ = SectionUpdated {
+            section_id: target.section_id.clone(),
+            kind: target.kind,
+        }
+        .emit(app);
+    }
+
+    fn send_ready(self: &Arc<Self>, app: &AppHandle, ready: Vec<EditKey>) {
+        for key in ready {
+            let engine = Arc::clone(self);
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move { engine.send_edits(&app, &key).await });
+        }
+    }
+
+    /// Sends the changes to one field of one item, in the order they were made. Returns once none are left.
+    async fn send_edits(&self, app: &AppHandle, key: &EditKey) {
+        let Ok(lock) = lock_for(&self.edit_locks, key.clone()) else {
+            return;
+        };
+        let _guard = lock.lock().await;
+        while let Ok(Some(outgoing)) = self.cache.with_edits(|edits| edits.take_next(key)) {
+            match self.save_edit(&outgoing).await {
+                Ok(()) => {
+                    let _ = self
+                        .cache
+                        .with_edits(|edits| edits.finish(outgoing.id, millis(now())));
+                }
+                Err(e) => self.fail_edit(app, &outgoing, e).await,
+            }
+            self.notify_edited(app, &outgoing.target);
+        }
+    }
+
+    async fn save_edit(&self, outgoing: &Outgoing) -> Result<(), AppError> {
+        let gh_path = self.gh_path()?;
+        let client = &self.client;
+        self.with_token(gh_path, |token| async move {
+            let Outgoing {
+                target,
+                field,
+                delta,
+                ..
+            } = outgoing;
+            edit::save(client, &token, &target.item_id, *field, delta).await
+        })
+        .await
+    }
+
+    /// Takes back a change that failed. A part of it may have been saved, so shows the values GitHub really has.
+    async fn fail_edit(&self, app: &AppHandle, outgoing: &Outgoing, error: AppError) {
+        let quitting = || self.quitting.load(Ordering::Relaxed);
+        let actual = match self.gh_path() {
+            Ok(gh_path) if !quitting() => {
+                let client = &self.client;
+                let item_id = &outgoing.target.item_id;
+                self.with_token(gh_path, |token| async move {
+                    edit::fetch_actual(client, &token, item_id, outgoing.field).await
+                })
+                .await
+                .ok()
+            }
+            _ => None,
+        };
+        let change = self
+            .cache
+            .with_edits(|edits| edits.fail(outgoing.id, actual.map(|v| (v, millis(now())))))
+            .unwrap_or_default();
+        if !quitting() {
+            let _ = EditFailed {
+                change,
+                error: edit::describe_failure(error, outgoing),
+            }
+            .emit(app);
+        }
+    }
+
+    /// Sends what hasn't been sent yet before the app quits, waiting up to `QUIT_TIMEOUT`.
+    pub fn finish_edits(&self, app: &AppHandle) {
+        self.quitting.store(true, Ordering::Relaxed);
+        let unfinished = self
+            .cache
+            .with_edits(|edits| {
+                edits.release(None);
+                edits.unfinished()
+            })
+            .unwrap_or_default();
+        if unfinished.is_empty() {
+            return;
+        }
+        // Waiting for a field's lock also waits for what is already being sent.
+        let sending =
+            futures::future::join_all(unfinished.iter().map(|key| self.send_edits(app, key)));
+        tauri::async_runtime::block_on(async {
+            if tokio::time::timeout(QUIT_TIMEOUT, sending).await.is_err() {
+                eprintln!("Quit before every change was sent");
+            }
+        });
     }
 
     // ---- Loops ----
@@ -967,7 +1168,11 @@ mod tests {
     }
 
     fn put(cache: &Cache, query: &str) {
-        cache.put(query, Arc::new(crate::cache::tests::stored(0, Vec::new())));
+        cache.put(
+            query,
+            Arc::new(crate::cache::tests::stored(0, Vec::new())),
+            0.0,
+        );
     }
 
     const TWO_VIEWS: &str = "      - {name: Mine, allRepos: true, conditions: [author]}
@@ -1054,6 +1259,7 @@ mod tests {
         assert_eq!(stored.result, previous.result);
         assert_eq!(stored.error, Some(error.clone()));
         assert_eq!(stored.fetched_at, 60_000.0);
+        assert_eq!(stored.result_at, 0.0, "the result is as old as before");
 
         assert_eq!(to_stored(Err(error), None, UNIX_EPOCH).result, None);
         // A later success clears the error.

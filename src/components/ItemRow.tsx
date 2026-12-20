@@ -1,10 +1,12 @@
-import { Fragment, memo } from "react";
+import { Fragment, type ReactNode, memo } from "react";
 import type {
+  EditField,
   Item_Serialize as Item,
   Person_Serialize as Person,
   Reviewer_Serialize as Reviewer,
 } from "../bindings";
 import { checksInfo } from "../lib/checks";
+import { FIELD_NOUN, editableField } from "../lib/cellEdit";
 import { type ColumnId, columnAlign } from "../lib/columns";
 import { linkedRef, linkedTitle, linkedTone } from "../lib/linked";
 import { relativeTime } from "../lib/relativeTime";
@@ -69,8 +71,7 @@ export function reviewerChips(reviewers: readonly Reviewer[]): Chip[] {
 
 /**
  * Chips for the "Linked" column. The counterpart is a PR in the issue list, or an issue in the PR list.
- * Clicking opens the counterpart, not the row. The whole row is a button and can't contain buttons,
- * so a span receives the click and stops it from reaching the row.
+ * Clicking opens the counterpart, not the row: a span receives the click and stops it from reaching the row.
  */
 export function linkedChips(item: Item, onOpenLinked: (url: string) => void): Chip[] {
   return item.linked.map((linked) => {
@@ -95,23 +96,13 @@ export function linkedChips(item: Item, onOpenLinked: (url: string) => void): Ch
   });
 }
 
-/**
- * Names of the projects the issue belongs to, for the "Project" column.
- * Clicking opens the project, not the row (a span receives the click, like `linkedChips`).
- */
-export function projectChips(item: Item, onOpenProject: (url: string) => void): Chip[] {
+/** Names of the projects the issue belongs to, for the "Project" column. */
+export function projectChips(item: Item): Chip[] {
   return item.projects.map((project) => ({
     key: project.url,
     name: project.title,
     node: (
-      <span
-        className="badge project"
-        title={`Open project: ${project.title}`}
-        onClick={(event) => {
-          event.stopPropagation();
-          onOpenProject(project.url);
-        }}
-      >
+      <span className="badge project" title={project.title}>
         {project.title}
       </span>
     ),
@@ -177,6 +168,8 @@ export const ItemRow = memo(function ItemRow({
   onSelect,
   onOpen,
   onOpenLinked,
+  onEdit,
+  editingField = null,
   edgeColumn = null,
   edgeHidden = false,
   wrapLabels = false,
@@ -193,8 +186,12 @@ export const ItemRow = memo(function ItemRow({
   /** Also select on focus via Tab etc., so it looks the same as the row Enter opens. */
   onSelect: (item: Item) => void;
   onOpen: (item: Item) => void;
-  /** When a chip in the "Linked" / "Project" column is clicked. `url` is the linked item's or project's URL. */
+  /** When a chip in the "Linked" column is clicked. `url` is the linked item's URL. */
   onOpenLinked: (item: Item, url: string) => void;
+  /** When a cell that can be changed is clicked. `anchor` is the cell. */
+  onEdit: (item: Item, field: EditField, anchor: HTMLElement) => void;
+  /** The field of this row whose editor is open. */
+  editingField?: EditField | null;
   /** Column partially visible at the right edge. Fits its content to the visible width (hidden if `edgeHidden`). */
   edgeColumn?: ColumnId | null;
   edgeHidden?: boolean;
@@ -212,6 +209,27 @@ export const ItemRow = memo(function ItemRow({
     id === edgeColumn ? (edgeHidden ? " edge-hidden" : " edge-clip") : "";
   /** Column alignment class (looked up from the column definition, same as the header). */
   const align = (id: ColumnId) => ` align-${columnAlign(id)}`;
+  /** A cell that opens its editor when clicked, or a plain cell (clicking opens the row) if it can't be changed. Mouse only. */
+  const editable = (id: ColumnId, className: string, content: ReactNode) => {
+    const field = editableField(item, id);
+    if (field === null) return <span className={className}>{content}</span>;
+    return (
+      <button
+        type="button"
+        tabIndex={-1}
+        className={`${className} cell-edit`}
+        aria-label={`Change ${FIELD_NOUN[field]} of #${item.number}`}
+        aria-haspopup="dialog"
+        aria-expanded={editingField === field}
+        onClick={(event) => {
+          event.stopPropagation();
+          onEdit(item, field, event.currentTarget);
+        }}
+      >
+        {content}
+      </button>
+    );
+  };
   const cell = (id: ColumnId) => {
     switch (id) {
       case "number":
@@ -247,10 +265,10 @@ export const ItemRow = memo(function ItemRow({
           </span>
         );
       case "labels":
-        return (
-          <span className={`cell cell-chips${edge(id)}`}>
-            <LabelList labels={item.labels} wrap={wrapLabels} />
-          </span>
+        return editable(
+          id,
+          `cell cell-chips${edge(id)}`,
+          <LabelList labels={item.labels} wrap={wrapLabels} />,
         );
       case "linked":
         return (
@@ -266,10 +284,10 @@ export const ItemRow = memo(function ItemRow({
           </span>
         );
       case "assignees":
-        return (
-          <span className={`cell cell-chips cell-avatars${align(id)}${edge(id)}`}>
-            <ChipOverflow chips={personChips(item.assignees)} />
-          </span>
+        return editable(
+          id,
+          `cell cell-chips cell-avatars${align(id)}${edge(id)}`,
+          <ChipOverflow chips={personChips(item.assignees)} />,
         );
       case "reviewers":
         return (
@@ -287,10 +305,10 @@ export const ItemRow = memo(function ItemRow({
           </span>
         );
       case "project":
-        return (
-          <span className={`cell cell-chips${align(id)}${edge(id)}`}>
-            <ChipOverflow chips={projectChips(item, (url) => onOpenLinked(item, url))} />
-          </span>
+        return editable(
+          id,
+          `cell cell-chips${align(id)}${edge(id)}`,
+          <ChipOverflow chips={projectChips(item)} />,
         );
       case "branch": {
         const branch = item.baseRef && item.headRef ? `${item.baseRef} ← ${item.headRef}` : "";
@@ -347,20 +365,27 @@ export const ItemRow = memo(function ItemRow({
 
   return (
     <li data-index={index}>
-      <button
-        type="button"
+      {/* Not a button, since cells that can be changed are buttons. Enter is handled window-wide (useKeyboard). */}
+      <div
+        role="group"
+        aria-label={`#${item.number} ${item.title}`}
         className={`row${selected ? " selected" : ""}`}
         data-id={item.id}
         tabIndex={tabbable ? 0 : -1}
         aria-current={selected ? "true" : undefined}
         onFocus={() => onSelect(item)}
         onClick={() => onOpen(item)}
+        onKeyDown={(event) => {
+          if (event.key !== " " || event.target !== event.currentTarget) return;
+          event.preventDefault();
+          if (!event.repeat) onOpen(item);
+        }}
         title={item.url}
       >
         {columns.map((id) => (
           <Fragment key={id}>{cell(id)}</Fragment>
         ))}
-      </button>
+      </div>
     </li>
   );
 });
