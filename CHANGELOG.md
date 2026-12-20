@@ -10,11 +10,6 @@
 * Open each tab with the last selected repository ([2ebba81](https://github.com/apsis-org/skysight/commit/2ebba81bdbb839974107ffa5ed38ae68698ae643))
 * Save filter conditions as named views ([7e2f6e3](https://github.com/apsis-org/skysight/commit/7e2f6e3132e244b85770ba1bcee67be4d551f731))
 * Show API usage as a percentage in the status bar ([3bcbeb5](https://github.com/apsis-org/skysight/commit/3bcbeb59e2c6d8f194ea5dc9997040ea7e9ead79))
-* 一覧を開いたとき、前回選んだリポジトリを表示する ([a4e6276](https://github.com/apsis-org/skysight/commit/a4e6276eda6057c1dbbc4994d6e63d6441347050))
-* 一覧画面でラベル・担当者・プロジェクトを変更できるようにする ([438d5e1](https://github.com/apsis-org/skysight/commit/438d5e12e6d09e02413229cb4cf3398e1d3510c2))
-* 下のバーの API 残量を使用率（%）の表示に変える ([c3dc78a](https://github.com/apsis-org/skysight/commit/c3dc78a8683e269ac4312bc7a878250798ab6130))
-* 絞り込みの条件をビューとして保存し、切り替えられるようにする ([3c9f98c](https://github.com/apsis-org/skysight/commit/3c9f98ca93e8d34bf74c92febae3ae60228e4791))
-* 複数リポジトリの一覧で Title の前にリポジトリ名を表示 ([bda1ed1](https://github.com/apsis-org/skysight/commit/bda1ed1e477d903e2215bd06911f5b7c6d764ff1))
 
 
 ### Bug Fixes
