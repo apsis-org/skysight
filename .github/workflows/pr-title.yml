@@ -1,0 +1,30 @@
+name: PR title
+
+# GitHub puts the PR title in the merge commit, and release-please reads it as one more change.
+# A title like "feat: ..." would therefore list the same change twice in the changelog and the release notes.
+# Only the types that release-please lists are rejected, so the PRs of Dependabot ("build") and release-please ("chore") pass.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: PR title has no changelog prefix
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          # Passed as a variable, because a title written into the script could run as code.
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          shopt -s nocasematch
+          pattern='^((feat|fix|perf|revert)(\([^)]*\))?!?|[a-z]+(\([^)]*\))?!):'
+          if [[ "$TITLE" =~ $pattern ]]; then
+            echo "::error::Remove the \"${BASH_REMATCH[1]}:\" prefix from the PR title. Keep it on the commits: the changelog is made from them."
+            exit 1
+          fi
