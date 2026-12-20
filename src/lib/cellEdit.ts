@@ -43,6 +43,9 @@ export function diffChoices(choices: readonly EditChoice[], checked: ReadonlySet
   };
 }
 
+/** No changes. */
+export const EMPTY_DELTA: Delta = { add: [], remove: [] };
+
 export function isEmptyDelta(delta: Delta): boolean {
   return delta.add.length === 0 && delta.remove.length === 0;
 }
@@ -97,6 +100,15 @@ export function applyDelta<T extends Pick<Item, "labels" | "assignees" | "projec
         ),
       };
   }
+}
+
+/** The row as shown while `edit` is open: with the changes made so far, though they aren't sent yet. Other rows are returned as is. */
+export function previewEdit<T extends Pick<Item, "id" | "labels" | "assignees" | "projects">>(
+  item: T,
+  edit: { item: Pick<Item, "id">; field: EditField; delta: Delta } | null,
+): T {
+  if (edit === null || edit.item.id !== item.id || isEmptyDelta(edit.delta)) return item;
+  return applyDelta(item, edit.field, edit.delta);
 }
 
 /** Narrows choices down by name, case-insensitively. Label emoji codes match as shown. */

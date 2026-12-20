@@ -90,12 +90,12 @@ Pins are kept separately for each tab and are stored in the app, not in the conf
 
 ## Changing labels, assignees, and projects
 
-Click a cell in the Labels, Assignees, or Project column to change it. Check or uncheck values, then click outside the popup or press `Esc`: the changes are sent to GitHub when it closes, and **Undo** is offered for about 10 seconds. Cells you don't have permission to change open the details, like the rest of the row.
+Click a cell in the Labels, Assignees, or Project column to change it. Values you check or uncheck show in the list right away. Click outside the popup or press `Esc` to close it: the changes are sent to GitHub only then, and **Undo** is offered for about 10 seconds. If you quit while the popup is open, its changes are not sent. Cells you don't have permission to change open the details, like the rest of the row.
 
 - Changing projects needs the `project` scope, which `gh auth login` doesn't grant by default. If Skysight says that it is missing, run `gh auth refresh -s project` in a terminal and try again; there is no need to restart the app.
 - Only projects of the repository's owner that you can change are offered. Archived items and closed projects can't be changed from the list.
 - Removing an issue from a project discards its Status and other fields in that project, so Skysight sends the removal only after Undo disappears, when you make another change, or when you quit.
-- After a change, an item that no longer matches the view disappears from it.
+- An item that no longer matches the view or the filters after a change disappears from the list when the popup closes.
 
 ## Keyboard shortcuts
 

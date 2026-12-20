@@ -56,6 +56,8 @@ export type CellEdit = {
   field: EditField;
   /** The cell. It may leave the screen while the editor is open (e.g. when a refresh removes the row). */
   anchor: HTMLElement;
+  /** What has been changed so far. Shown in the list, but sent only when the editor closes. */
+  delta: Delta;
 };
 
 /** Placed next to the cell: below it, or above when there isn't enough room. */
@@ -75,14 +77,17 @@ function place(anchor: HTMLElement) {
 
 /**
  * Popover for changing the labels, assignees, or projects of a row. Rendered outside the list, so it stays open when the row disappears.
+ * `onChange` receives what differs from the values read on opening, each time a choice is checked or unchecked.
  * However it is closed (outside click, the cell itself, Esc, window resize), `onClose` receives what changed.
  */
 export function CellEditor({
   edit,
+  onChange,
   onClose,
   onOpenUrl,
 }: {
   edit: CellEdit;
+  onChange: (delta: Delta) => void;
   onClose: (delta: Delta) => void;
   onOpenUrl: (url: string) => void;
 }) {
@@ -159,6 +164,7 @@ export function CellEditor({
     if (next.has(id)) next.delete(id);
     else next.add(id);
     setChecked(next);
+    onChange(diffChoices(choices ?? [], next));
   };
 
   const openLink = (title: string, url: string) => (
@@ -244,6 +250,10 @@ export function CellEditor({
           </p>
         )}
       </div>
+      {/* Always there with the choices, so that checking one doesn't move anything. */}
+      {choices && choices.length > 0 && (
+        <p className="cell-editor-note">Changes are sent to GitHub when you close this.</p>
+      )}
     </div>,
     document.body,
   );

@@ -4,11 +4,13 @@ import type {
   EditValue_Serialize as EditValue,
 } from "../bindings";
 import {
+  EMPTY_DELTA,
   applyDelta,
   diffChoices,
   editableField,
   indexAfterRemoval,
   isEmptyDelta,
+  previewEdit,
   searchChoices,
 } from "./cellEdit";
 
@@ -99,6 +101,30 @@ describe("applyDelta", () => {
   it("tells projects with the same title apart", () => {
     const delta = { add: [], remove: [value("Roadmap", { url: "u1" })] };
     expect(applyDelta(item, "project", delta).projects).toEqual([{ title: "Roadmap", url: "u2" }]);
+  });
+});
+
+describe("previewEdit", () => {
+  const item = {
+    id: "1",
+    labels: [{ name: "bug", color: "d73a4a" }],
+    assignees: [],
+    projects: [],
+  };
+  const delta = { add: [value("docs", { color: "0075ca" })], remove: [value("bug")] };
+
+  it("shows the changes on the row being edited, without modifying it", () => {
+    const shown = previewEdit(item, { item: { id: "1" }, field: "labels", delta });
+    expect(shown).toEqual({ ...item, labels: [{ name: "docs", color: "0075ca" }] });
+    expect(item.labels).toEqual([{ name: "bug", color: "d73a4a" }]);
+  });
+
+  it("returns the same object when there is nothing to show, so the row isn't redrawn", () => {
+    expect(previewEdit(item, null)).toBe(item);
+    expect(previewEdit(item, { item: { id: "2" }, field: "labels", delta })).toBe(item);
+    expect(previewEdit(item, { item: { id: "1" }, field: "labels", delta: EMPTY_DELTA })).toBe(
+      item,
+    );
   });
 });
 
