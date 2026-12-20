@@ -1,6 +1,6 @@
 # Skysight
 
-A macOS desktop app for viewing GitHub issues and PRs across multiple owners (users and orgs). Built with Tauri v2, React, and TypeScript.
+A macOS desktop app for viewing and sorting GitHub issues and PRs across multiple owners (users and orgs). Built with Tauri v2, React, and TypeScript.
 
 ![Skysight showing open issues for an organization, with a repository sidebar, labels, and update times](.github/assets/screenshot.png)
 
@@ -10,7 +10,7 @@ A macOS desktop app for viewing GitHub issues and PRs across multiple owners (us
 - Rust (rustup automatically uses the version in `rust-toolchain.toml`)
 - Node.js 24 or later
 - pnpm (the version in `packageManager` in `package.json`)
-- GitHub CLI (signed in with `gh auth login`)
+- GitHub CLI (signed in with `gh auth login`). To change projects from the list, also run `gh auth refresh -s project`
 
 ## Commands
 
@@ -81,6 +81,15 @@ A view can be narrowed down further with these optional fields. An item must mat
 Each tab has its own views for issues and for PRs. Click a view to switch to it, click the one being shown to edit or delete it, and click `+` to add one.
 
 API usage depends on the number of different searches, not on the number of views: views with the same repositories and conditions share one search, and the fields that narrow a view down are applied inside the app. Every 100 results cost 4 points for issues and 6 points for PRs, out of GitHub's limit of 5,000 points per hour. A search returns at most 1,000 results, the most recently updated first; Skysight tells you when a view may be missing older ones.
+
+## Changing labels, assignees, and projects
+
+Click a cell in the Labels, Assignees, or Project column to change it. Check or uncheck values, then click outside the popup or press `Esc`: the changes are sent to GitHub when it closes, and **Undo** is offered for about 10 seconds. Cells you don't have permission to change open the details, like the rest of the row.
+
+- Changing projects needs the `project` scope, which `gh auth login` doesn't grant by default. If Skysight says that it is missing, run `gh auth refresh -s project` in a terminal and try again; there is no need to restart the app.
+- Only projects of the repository's owner that you can change are offered. Archived items and closed projects can't be changed from the list.
+- Removing an issue from a project discards its Status and other fields in that project, so Skysight sends the removal only after Undo disappears, when you make another change, or when you quit.
+- After a change, an item that no longer matches the view disappears from it.
 
 ## Keyboard shortcuts
 
