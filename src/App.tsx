@@ -599,6 +599,12 @@ function SectionPane({
     } else if (wasEditing.current) {
       wasEditing.current = false;
       focusListRef.current();
+      // Closed by pressing outside: the press itself then takes focus away from the row, so give it back afterwards
+      // (unless another control was pressed).
+      const timer = setTimeout(() => {
+        if (document.activeElement === document.body) focusListRef.current();
+      });
+      return () => clearTimeout(timer);
     }
   }, [editingId, focusListRef]);
 
