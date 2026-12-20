@@ -5,9 +5,7 @@ import {
   filterOptions,
   matchesColumn,
   matchesFilters,
-  parseFilters,
   searchFilterOptions,
-  serializeFilters,
 } from "./columnFilter";
 
 const person = (login: string) => ({
@@ -101,11 +99,6 @@ describe("Project column", () => {
     const options = filterOptions([item(), item([], { projects: ["Ops"] })], "project", new Set());
     expect(searchFilterOptions(options, "no proj").map((o) => o.name)).toEqual([NO_PROJECT]);
   });
-
-  it('saves and reloads a filter with "No project" selected', () => {
-    const json = JSON.stringify(serializeFilters({ project: new Set([NO_PROJECT]) }));
-    expect(parseFilters(json).project).toEqual(new Set([NO_PROJECT]));
-  });
 });
 
 describe("matchesFilters", () => {
@@ -179,29 +172,5 @@ describe("searchFilterOptions", () => {
 
   it("returns everything for an empty query", () => {
     expect(searchFilterOptions(options, "  ")).toHaveLength(3);
-  });
-});
-
-describe("parseFilters / serializeFilters", () => {
-  it("reads a saved filter and writes it back in the same shape", () => {
-    const json = '{"labels":["bug"],"assignees":["alice","bob"]}';
-    const filters = parseFilters(json);
-    expect(filters).toEqual({ labels: new Set(["bug"]), assignees: new Set(["alice", "bob"]) });
-    expect(serializeFilters(filters)).toEqual({ labels: ["bug"], assignees: ["alice", "bob"] });
-  });
-
-  it("drops malformed values, unknown columns, non-string values, and empty columns", () => {
-    expect(parseFilters(null)).toEqual({});
-    expect(parseFilters("not json")).toEqual({});
-    expect(parseFilters('["bug"]')).toEqual({});
-    expect(parseFilters('{"labels":["bug",1,null,""],"milestone":["v1"],"author":[]}')).toEqual({
-      labels: new Set(["bug"]),
-    });
-  });
-
-  it("does not save columns with nothing selected", () => {
-    expect(serializeFilters({ labels: new Set(), author: new Set(["alice"]) })).toEqual({
-      author: ["alice"],
-    });
   });
 });

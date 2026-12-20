@@ -1,4 +1,4 @@
-import { Fragment } from "react";
+import { Fragment, memo } from "react";
 import type {
   Item_Serialize as Item,
   Person_Serialize as Person,
@@ -164,8 +164,10 @@ export function hasStatus(item: Item): boolean {
 /**
  * One row of the list. Columns follow the same grid definition as ListHeader (the parent's `--grid-columns`).
  * `columns` are the visible columns (matching ListHeader's columns).
+ * Memoized so that moving the selection redraws only the two rows that change, even in a list of 1,000.
+ * The callbacks and `columns` passed in must therefore stay the same between renders.
  */
-export function ItemRow({
+export const ItemRow = memo(function ItemRow({
   item,
   index,
   selected,
@@ -361,4 +363,4 @@ export function ItemRow({
       </button>
     </li>
   );
-}
+});

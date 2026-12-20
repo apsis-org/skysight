@@ -6,6 +6,7 @@ import {
   type SectionData_Serialize as SectionData,
   type Selection,
   type SectionSummary_Serialize as SectionSummary,
+  type View,
   type Status_Serialize as Status,
   commands,
   events,
@@ -13,10 +14,20 @@ import {
 import { cycleIndex } from "../lib/keyboard";
 import { readStorage, writeStorage } from "../lib/storage";
 import { moveTab, orderTabs, parseTabOrder } from "../lib/tabOrder";
+import {
+  activeView as findActiveView,
+  applySavedView,
+  isConfigured,
+  parseActiveViews,
+  viewKey,
+} from "../lib/views";
 import { useLatest } from "./useLatest";
 
 /** Where the tab order is stored (WebView localStorage). */
 const TAB_ORDER_KEY = "skysight.tabOrder";
+
+/** Where the last viewed view of each tab and kind is stored (WebView localStorage). */
+const ACTIVE_VIEWS_KEY = "skysight.activeViews";
 
 /** When returning to the window, refetch the current tab if it was last fetched before this. */
 const REFRESH_ON_FOCUS_AFTER_MS = 60_000;
@@ -56,11 +67,19 @@ export function useSkysight() {
   const activeSection =
     sections?.find((section) => section.id === requestedId) ?? sections?.[0] ?? null;
   const activeId = activeSection?.id ?? null;
-  // Don't fetch tabs with no repositories selected yet.
-  const configured = activeSection?.selection != null;
-  // Right after switching, don't show the previous tab's results.
-  const current = data && data.sectionId === activeId && data.kind === kind ? data : null;
-  const latest = useLatest({ activeId, configured, kind, current, refreshing });
+  // Don't fetch tabs with no views yet.
+  const configured = activeSection !== null && isConfigured(activeSection);
+  const [activeViews, setActiveViews] = useState(() =>
+    parseActiveViews(readStorage(ACTIVE_VIEWS_KEY)),
+  );
+  const activeView = activeSection ? findActiveView(activeSection, kind, activeViews) : null;
+  const viewName = activeView?.view.name ?? null;
+  // Right after switching, don't show the previous tab's or view's results.
+  const current =
+    data && data.sectionId === activeId && data.kind === kind && data.view === viewName
+      ? data
+      : null;
+  const latest = useLatest({ activeId, configured, kind, viewName, current, refreshing });
 
   const loadSections = useCallback(async () => {
     const result = await commands.listSections();
@@ -92,31 +111,34 @@ export function useSkysight() {
   }, []);
 
   useEffect(() => {
-    if (activeId === null || !configured) return;
+    if (activeId === null || viewName === null) return;
     let active = true;
-    void commands.getSection(activeId, kind).then((result) => {
-      // If the tab was switched while waiting, discard the stale result.
+    void commands.getSection(activeId, kind, viewName).then((result) => {
+      // If the tab or view was switched while waiting, discard the stale result.
       if (!active) return;
       if (result.status === "ok") setData(result.data);
+      // The view was just renamed or deleted in the config file. The reloaded list shows what is left.
+      else if (result.error.kind === "sectionNotFound") void loadSections();
       else setError(result.error);
     });
     return () => {
       active = false;
     };
-  }, [activeId, configured, kind, reloadToken]);
+  }, [activeId, viewName, kind, reloadToken, loadSections]);
 
   useEffect(() => {
     const subscriptions = [
       events.sectionUpdated.listen(({ payload }) => {
         void loadSections();
         const { activeId, kind } = latest.current;
-        if (payload.sectionId === activeId && payload.kind === kind) {
+        // The payload has the owner as written in the config file, whose case may differ.
+        if (payload.sectionId.toLowerCase() === activeId?.toLowerCase() && payload.kind === kind) {
           setReloadToken((t) => t + 1);
         }
       }),
       events.sectionsChanged.listen(() => {
-        void loadSections();
-        setReloadToken((t) => t + 1);
+        // Load the views first, so a renamed or deleted view isn't requested by its old name.
+        void loadSections().then(() => setReloadToken((t) => t + 1));
       }),
       events.statusChanged.listen(() => {
         void loadStatus();
@@ -153,7 +175,10 @@ export function useSkysight() {
   useEffect(() => {
     const unlisten = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
       if (!focused) return;
-      const fetchedAt = latest.current.current?.fetchedAt ?? null;
+      const { configured, viewName, current } = latest.current;
+      // The tab has views, but none of this kind: nothing on screen to bring up to date.
+      if (configured && viewName === null) return;
+      const fetchedAt = current?.fetchedAt ?? null;
       if (fetchedAt === null || Date.now() - fetchedAt > REFRESH_ON_FOCUS_AFTER_MS) {
         void refreshRef.current();
       }
@@ -182,13 +207,62 @@ export function useSkysight() {
     [sections, activeId],
   );
 
+  /** Remember the view to show for a tab and kind. Persists across launches. */
+  const rememberView = useCallback((owner: string, kind: ItemKind, name: string) => {
+    setActiveViews((prev) => {
+      const next = { ...prev, [viewKey(owner, kind)]: name };
+      writeStorage(ACTIVE_VIEWS_KEY, next);
+      return next;
+    });
+  }, []);
+
+  /** Switch the current tab to the view `name`. */
+  const selectView = useCallback(
+    (name: string) => {
+      if (activeId !== null) rememberView(activeId, kind, name);
+    },
+    [activeId, kind, rememberView],
+  );
+
   /**
-   * Save the repositories to fetch and the conditions (`null` stops fetching). Returns an error on failure.
+   * Set up a tab: make its first views from the repositories and conditions. Returns an error on failure.
    * Saving makes the Rust side emit `sections-changed`, which triggers refetching the tab list and current results.
    */
-  const saveSelection = useCallback(
-    async (owner: string, selection: Selection | null): Promise<AppError | null> => {
-      const result = await commands.saveSelection(owner, selection);
+  const setUpOwner = useCallback(
+    async (owner: string, selection: Selection): Promise<AppError | null> => {
+      const result = await commands.setUpOwner(owner, selection);
+      if (result.status === "error") return result.error;
+      setError(null);
+      return null;
+    },
+    [],
+  );
+
+  /** Save a view and show it. `original` is the name before the change (`null` adds a view). Returns an error on failure. */
+  const saveView = useCallback(
+    async (
+      owner: string,
+      kind: ItemKind,
+      original: string | null,
+      view: View,
+    ): Promise<AppError | null> => {
+      const result = await commands.saveView(owner, kind, original, view);
+      if (result.status === "error") return result.error;
+      setError(null);
+      setSections((prev) => prev && applySavedView(prev, owner, kind, original, view));
+      rememberView(owner, kind, view.name);
+      // The conditions may have changed under the same name, so don't keep showing the previous results.
+      setData(null);
+      setReloadToken((t) => t + 1);
+      return null;
+    },
+    [rememberView],
+  );
+
+  /** Delete a view. Returns an error on failure. The first remaining view is shown next. */
+  const deleteView = useCallback(
+    async (owner: string, kind: ItemKind, name: string): Promise<AppError | null> => {
+      const result = await commands.deleteView(owner, kind, name);
       if (result.status === "error") return result.error;
       setError(null);
       return null;
@@ -223,6 +297,12 @@ export function useSkysight() {
     setError(result.status === "error" ? result.error : null);
   }, []);
 
+  /** Count shown on a tab: that of the view last viewed there, for the kind being shown. */
+  const tabCount = useCallback(
+    (section: SectionSummary) => findActiveView(section, kind, activeViews)?.count ?? null,
+    [kind, activeViews],
+  );
+
   return {
     allSections,
     setHidden,
@@ -232,7 +312,12 @@ export function useSkysight() {
     status,
     activeId,
     activeSection,
-    saveSelection,
+    activeView,
+    selectView,
+    setUpOwner,
+    saveView,
+    deleteView,
+    tabCount,
     kind,
     setKind,
     selectSection,

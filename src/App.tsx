@@ -1,5 +1,6 @@
 import {
   type CSSProperties,
+  type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -13,21 +14,22 @@ import {
   type ItemKind,
   type SectionData_Serialize as SectionData,
   type SectionSummary_Serialize as SectionSummary,
-  type Selection,
   type Status_Serialize as Status,
+  type ViewSummary_Serialize as ViewSummary,
   commands,
 } from "./bindings";
 import { ColumnMenu } from "./components/ColumnMenu";
-import { ChevronIcon, RefreshIcon, RepoIcon } from "./components/Icons";
+import { ChevronIcon, RefreshIcon } from "./components/Icons";
 import { ColumnFilter } from "./components/ColumnFilter";
 import { DetailPanel } from "./components/DetailPanel";
 import { ItemRow, hasStatus } from "./components/ItemRow";
 import { ListHeader } from "./components/ListHeader";
-import { RepoPicker } from "./components/RepoPicker";
+import { type PickerTarget, RepoPicker } from "./components/RepoPicker";
 import { RepoSidebar } from "./components/RepoSidebar";
 import { SectionTabs } from "./components/SectionTabs";
 import { ShortcutsMenu } from "./components/ShortcutsMenu";
 import { TabMenu } from "./components/TabMenu";
+import { ViewBar } from "./components/ViewBar";
 import { useColumnSettings } from "./hooks/useColumnSettings";
 import { useFocusWrap } from "./hooks/useFocusWrap";
 import { useKeyboard } from "./hooks/useKeyboard";
@@ -49,10 +51,10 @@ import {
   filterOptions,
   matchesFilters,
 } from "./lib/columnFilter";
-import { describeSelection } from "./lib/repoPicker";
 import { type RepoFilter, buildRepoTree, filterExists, matchesFilter } from "./lib/repoTree";
 import { sortItems } from "./lib/sort";
 import { matchesTitle, numberQuery, sortByNumber } from "./lib/titleFilter";
+import { isConfigured } from "./lib/views";
 import "./App.css";
 
 const KIND_LABEL: Record<ItemKind, string> = { issues: "issues", prs: "PRs" };
@@ -147,29 +149,65 @@ function measureTitleCell(items: readonly Pick<Item, "title" | "tags">[]): {
   return { tagSlot, content: (tagSlot > 0 ? tagSlot + TAG_GAP : 0) + title };
 }
 
+/** Switches between issues and PRs. */
+function KindSwitch({
+  kind,
+  onKindChange,
+}: {
+  kind: ItemKind;
+  onKindChange: (kind: ItemKind) => void;
+}) {
+  return (
+    <div
+      className="kind-switch"
+      role="group"
+      aria-label="Item type (press i for issues, p for PRs)"
+    >
+      {(["issues", "prs"] as const).map((k) => (
+        <button
+          key={k}
+          type="button"
+          aria-pressed={kind === k}
+          className={kind === k ? "selected" : undefined}
+          onClick={() => onKindChange(k)}
+        >
+          {k === "issues" ? "Issues" : "PRs"}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /**
- * The list for the current tab and kind. Filter, selection, and search state live here,
- * and reset to their initial state when the tab or kind changes (`key` changes).
- * Only column settings and the label filter are reloaded from the values saved per tab (useColumnSettings).
+ * The list for the current view. Filter, selection, and search state live here,
+ * and reset to their initial state when the tab, kind, or view changes (`key` changes).
+ * Only column settings are reloaded from the values saved per tab (useColumnSettings).
  */
 function SectionPane({
   owner,
   data,
-  selection,
+  views,
+  activeView,
+  refocusViewRef,
   kind,
   now,
   refreshing,
   keyboardEnabled,
   onKindChange,
   onStepSection,
-  onEditRepos,
+  onSelectView,
+  onEditView,
+  onAddView,
   onRefresh,
   onError,
 }: {
-  /** Owner of the tab. Column settings and the label filter are saved per tab. */
+  /** Owner of the tab. Column settings are saved per tab. */
   owner: string;
   data: SectionData | null;
-  selection: Selection;
+  /** Views of the tab for `kind`. */
+  views: readonly ViewSummary[];
+  activeView: ViewSummary;
+  refocusViewRef: RefObject<boolean>;
   kind: ItemKind;
   now: Date;
   refreshing: boolean;
@@ -177,7 +215,9 @@ function SectionPane({
   keyboardEnabled: boolean;
   onKindChange: (kind: ItemKind) => void;
   onStepSection: (delta: 1 | -1) => void;
-  onEditRepos: () => void;
+  onSelectView: (name: string) => void;
+  onEditView: () => void;
+  onAddView: () => void;
   onRefresh: () => void;
   onError: (error: AppError) => void;
 }) {
@@ -203,7 +243,7 @@ function SectionPane({
   const columnSettings = useColumnSettings(owner);
   /**
    * Column filters (labels, author, assignees, reviewers). Within a column, rows match any of the selected values;
-   * across columns, filters are combined with AND (saved per tab).
+   * across columns, filters are combined with AND. Applied on top of the view's own conditions, and cleared on switching views.
    */
   const { filters, setFilter: setColumnFilter } = columnSettings;
 
@@ -484,23 +524,32 @@ function SectionPane({
     }
   }, [search]);
 
+  // The handlers passed to every row are kept stable, so that moving the selection doesn't redraw all rows (ItemRow is memoized).
   /** Open `url` (a github.com URL) in the browser. */
-  const openUrl = async (url: string) => {
-    const result = await commands.openUrl(url);
-    if (result.status === "error") onError(result.error);
-  };
+  const openUrl = useCallback(
+    async (url: string) => {
+      const result = await commands.openUrl(url);
+      if (result.status === "error") onError(result.error);
+    },
+    [onError],
+  );
 
   /** Select `item`'s row and open `url` in the browser (defaults to the row's URL; for a Linked marker, the linked item's URL). */
-  const open = (item: Item, url = item.url) => {
-    setSelectedId(item.id);
-    void openUrl(url);
-  };
+  const open = useCallback(
+    (item: Item, url = item.url) => {
+      setSelectedId(item.id);
+      void openUrl(url);
+    },
+    [openUrl],
+  );
 
   /** Select `item`'s row and open the detail panel. */
-  const openDetail = (item: Item) => {
+  const openDetail = useCallback((item: Item) => {
     setSelectedId(item.id);
     setDetailOpen(true);
-  };
+  }, []);
+
+  const selectItem = useCallback((item: Item) => setSelectedId(item.id), []);
 
   /** The row shown in the detail panel (the selected row; closes if filtering removes it from the list). */
   const detailItem = detailOpen ? (visibleItems[selectedIndex] ?? null) : null;
@@ -592,38 +641,21 @@ function SectionPane({
     }
   }, keyboardEnabled);
 
-  const queries = data?.queries ?? [];
   const sectionError = data?.error && !isConnectionError(data.error) ? data.error : null;
 
   return (
     <>
       <header className="toolbar">
-        <div
-          className="kind-switch"
-          role="group"
-          aria-label="Item type (press i for issues, p for PRs)"
-        >
-          {(["issues", "prs"] as const).map((k) => (
-            <button
-              key={k}
-              type="button"
-              aria-pressed={kind === k}
-              className={kind === k ? "selected" : undefined}
-              onClick={() => onKindChange(k)}
-            >
-              {k === "issues" ? "Issues" : "PRs"}
-            </button>
-          ))}
-        </div>
-        <button
-          type="button"
-          className="toolbar-button repo-button"
-          onClick={onEditRepos}
-          title="Choose repositories and conditions to fetch"
-        >
-          <RepoIcon />
-          <span className="repo-button-label">{describeSelection(selection)}</span>
-        </button>
+        <KindSwitch kind={kind} onKindChange={onKindChange} />
+        <ViewBar
+          views={views}
+          activeName={activeView.view.name}
+          kind={kind}
+          refocusRef={refocusViewRef}
+          onSelect={onSelectView}
+          onEdit={onEditView}
+          onAdd={onAddView}
+        />
         {search !== null && (
           <input
             ref={searchRef}
@@ -675,6 +707,13 @@ function SectionPane({
       {sectionError && (
         <p className="error" role="alert">
           {errorMessage(sectionError)}
+        </p>
+      )}
+
+      {data?.truncated && (
+        <p className="notice">
+          GitHub returns only the 1,000 most recently updated {KIND_LABEL[kind]} per search, so
+          older ones may be missing from this view.
         </p>
       )}
 
@@ -757,9 +796,9 @@ function SectionPane({
                       wrapLabels={columnSettings.wrapped.has("labels")}
                       showRepo={showRepo}
                       now={now}
-                      onSelect={(i) => setSelectedId(i.id)}
+                      onSelect={selectItem}
                       onOpen={openDetail}
-                      onOpenLinked={(i, url) => open(i, url)}
+                      onOpenLinked={open}
                       tagSlot={hasTags}
                     />
                   ))}
@@ -795,18 +834,65 @@ function SectionPane({
         )}
 
         {!data && <p className="empty">Loading…</p>}
-        {data && queries.length === 0 && (
-          <p className="empty">
-            This tab fetches no {kind === "issues" ? "issues" : "PRs"}: “Review requested” applies
-            to PRs only.
-          </p>
+        {data && items.length === 0 && data.fetchedCount > 0 && (
+          <div className="empty clear-sky">
+            <p className="clear-sky-title">Nothing matches this view</p>
+            <p className="clear-sky-text">
+              None of the {data.fetchedCount.toLocaleString()} open {KIND_LABEL[kind]} fetched match
+              its labels, people{kind === "issues" ? ", and projects" : ""}.
+            </p>
+            <button type="button" className="picker-button" onClick={onEditView}>
+              Edit view
+            </button>
+          </div>
         )}
-        {data && queries.length > 0 && items.length === 0 && (
+        {data && items.length === 0 && data.fetchedCount === 0 && (
           <div className="empty clear-sky">
             <p className="clear-sky-title">Clear sky</p>
             <p className="clear-sky-text">No open {KIND_LABEL[kind]}.</p>
           </div>
         )}
+      </div>
+    </>
+  );
+}
+
+/** A tab that has views, but none for the kind being shown. */
+function NoViewsPane({
+  kind,
+  keyboardEnabled,
+  onKindChange,
+  onStepSection,
+  onAddView,
+}: {
+  kind: ItemKind;
+  keyboardEnabled: boolean;
+  onKindChange: (kind: ItemKind) => void;
+  onStepSection: (delta: 1 | -1) => void;
+  onAddView: () => void;
+}) {
+  useKeyboard((action) => {
+    if (action.kind === "stepSection") onStepSection(action.delta);
+    else if (action.kind === "setItemKind") onKindChange(action.itemKind);
+  }, keyboardEnabled);
+
+  return (
+    <>
+      <header className="toolbar">
+        <KindSwitch kind={kind} onKindChange={onKindChange} />
+      </header>
+      <div className="body">
+        <div className="nebula" aria-hidden="true" />
+        <div className="empty clear-sky">
+          <p className="clear-sky-title">No {kind === "issues" ? "issue" : "PR"} views</p>
+          <p className="clear-sky-text">
+            Create a view to choose which {KIND_LABEL[kind]} to show here. None are fetched until
+            then.
+          </p>
+          <button type="button" className="picker-button primary" onClick={onAddView}>
+            New view
+          </button>
+        </div>
       </div>
     </>
   );
@@ -992,10 +1078,21 @@ export default function App() {
   const sky = useSkysight();
   useFocusWrap();
   const now = useNow(60_000);
-  /** The tab whose repository picker dialog is open. */
-  const [pickerOwner, setPickerOwner] = useState<string | null>(null);
-  const picker = sky.sections?.find((section) => section.id === pickerOwner) ?? null;
+  /** The tab whose dialog (setup or view editor) is open, and what it edits. */
+  const [picker, setPicker] = useState<{ owner: string; target: PickerTarget } | null>(null);
+  const pickerSection = sky.sections?.find((section) => section.id === picker?.owner) ?? null;
+  const pickerOpen = picker !== null && pickerSection !== null;
+  const refocusViewRef = useRef(false);
   const active = sky.activeSection;
+  const activeView = sky.activeView;
+
+  const editView = (view: ViewSummary["view"] | null) => {
+    if (!active) return;
+    setPicker({
+      owner: active.id,
+      target: { mode: "view", kind: sky.kind, view, base: activeView?.view ?? null },
+    });
+  };
 
   // Show only one app-wide error. Priority: settings → connection → actions.
   const banner = sky.status?.configError ?? sky.status?.connectionError ?? sky.error;
@@ -1022,7 +1119,7 @@ export default function App() {
           <SectionTabs
             sections={sky.sections ?? []}
             activeId={sky.activeId}
-            kind={sky.kind}
+            countOf={sky.tabCount}
             onSelect={sky.selectSection}
             onReorder={sky.reorderTabs}
           />
@@ -1050,42 +1147,63 @@ export default function App() {
           All tabs are hidden. Show them again from the menu at the right end of the tabs.
         </p>
       )}
-      {active && !active.selection && (
+      {active && !isConfigured(active) && (
         <SetupPane
           key={active.id}
           section={active}
-          keyboardEnabled={picker === null}
+          keyboardEnabled={!pickerOpen}
           onStepSection={sky.stepSection}
-          onChoose={() => setPickerOwner(active.id)}
+          onChoose={() => setPicker({ owner: active.id, target: { mode: "setup" } })}
           onHide={() => void sky.setHidden(active.id, true)}
         />
       )}
-      {active?.selection && (
+      {active && isConfigured(active) && !activeView && (
+        <NoViewsPane
+          kind={sky.kind}
+          keyboardEnabled={!pickerOpen}
+          onKindChange={sky.setKind}
+          onStepSection={sky.stepSection}
+          onAddView={() => editView(null)}
+        />
+      )}
+      {active && activeView && (
         <SectionPane
-          key={`${active.id}:${sky.kind}`}
+          key={`${active.id}:${sky.kind}:${activeView.view.name}`}
           owner={active.id}
           data={sky.data}
-          selection={active.selection}
+          views={active[sky.kind]}
+          activeView={activeView}
+          refocusViewRef={refocusViewRef}
           kind={sky.kind}
           now={now}
           refreshing={sky.refreshing}
-          keyboardEnabled={picker === null}
+          keyboardEnabled={!pickerOpen}
           onKindChange={sky.setKind}
           onStepSection={sky.stepSection}
-          onEditRepos={() => setPickerOwner(active.id)}
+          onSelectView={sky.selectView}
+          onEditView={() => editView(activeView.view)}
+          onAddView={() => editView(null)}
           onRefresh={() => void sky.refresh()}
           onError={sky.setError}
         />
       )}
 
-      {picker && (
+      {picker && pickerSection && (
         <RepoPicker
-          key={picker.id}
-          owner={picker.id}
-          isViewer={picker.isViewer}
-          selection={picker.selection}
-          onClose={() => setPickerOwner(null)}
-          onSave={(selection) => sky.saveSelection(picker.id, selection)}
+          owner={pickerSection.id}
+          isViewer={pickerSection.isViewer}
+          target={picker.target}
+          viewNames={
+            picker.target.mode === "view"
+              ? pickerSection[picker.target.kind].map((summary) => summary.view.name)
+              : []
+          }
+          onClose={() => setPicker(null)}
+          onSetUp={(selection) => sky.setUpOwner(pickerSection.id, selection)}
+          onSaveView={(kind, original, view) =>
+            sky.saveView(pickerSection.id, kind, original, view)
+          }
+          onDeleteView={(kind, name) => sky.deleteView(pickerSection.id, kind, name)}
         />
       )}
 

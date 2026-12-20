@@ -3,6 +3,7 @@ import type { RepoInfo } from "../bindings";
 import {
   buildSelection,
   canonicalize,
+  conditionOptions,
   describeSelection,
   repoOptions,
   toggleCondition,
@@ -31,6 +32,15 @@ describe("toggleCondition", () => {
   it("deselects an already selected filter", () => {
     expect([...toggleCondition(new Set(["author", "assignee"]), "author")]).toEqual(["assignee"]);
     expect(toggleCondition(new Set(["all"]), "all").size).toBe(0);
+  });
+});
+
+describe("conditionOptions", () => {
+  it("offers review requests only where they apply", () => {
+    const values = (kind: "issues" | "prs" | null) => conditionOptions(kind).map((o) => o.value);
+    expect(values("issues")).toEqual(["all", "author", "assignee"]);
+    expect(values("prs")).toContain("reviewRequested");
+    expect(values(null)).toContain("reviewRequested");
   });
 });
 
