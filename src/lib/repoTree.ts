@@ -4,6 +4,8 @@ export type RepoNode = {
   fullName: string;
   name: string;
   count: number;
+  /** Whether it is pinned to the top of its owner's repositories. */
+  pinned: boolean;
 };
 
 /** An owner (user or org) listed in the sidebar, with its repositories. */
@@ -34,21 +36,26 @@ const byName = (a: string, b: string) => a.localeCompare(b, "en", { sensitivity:
 
 /**
  * Builds an owner → repository tree from the list.
- * Owners are sorted by name. Repositories follow `repoOrder` (`owner/name`), then the rest by name. Name sorting is case-insensitive.
+ * Owners are sorted by name. Within an owner, pinned repositories come first in the order of `pins`, then those in `repoOrder`
+ * (both `owner/name`), then the rest by name. Name sorting is case-insensitive.
  */
 export function buildRepoTree(
   items: readonly { repository: string }[],
   repoOrder: readonly string[] = [],
+  pins: readonly string[] = [],
 ): OwnerNode[] {
-  const order = new Map(repoOrder.map((fullName, index) => [fullName.toLowerCase(), index]));
-  const rank = (repo: RepoNode) =>
-    order.get(repo.fullName.toLowerCase()) ?? Number.POSITIVE_INFINITY;
-  const byOrder = (a: RepoNode, b: RepoNode) => {
-    const ra = rank(a);
-    const rb = rank(b);
-    if (ra !== rb) return ra < rb ? -1 : 1;
-    return byName(a.name, b.name);
+  const positions = (fullNames: readonly string[]) =>
+    new Map(fullNames.map((fullName, index) => [fullName.toLowerCase(), index]));
+  const pinPositions = positions(pins);
+  const orderPositions = positions(repoOrder);
+  const compareBy = (ranks: ReadonlyMap<string, number>, a: RepoNode, b: RepoNode) => {
+    const ra = ranks.get(a.fullName.toLowerCase()) ?? Number.POSITIVE_INFINITY;
+    const rb = ranks.get(b.fullName.toLowerCase()) ?? Number.POSITIVE_INFINITY;
+    if (ra === rb) return 0;
+    return ra < rb ? -1 : 1;
   };
+  const byOrder = (a: RepoNode, b: RepoNode) =>
+    compareBy(pinPositions, a, b) || compareBy(orderPositions, a, b) || byName(a.name, b.name);
 
   const owners = new Map<string, Map<string, RepoNode>>();
   for (const { repository } of items) {
@@ -60,7 +67,13 @@ export function buildRepoTree(
     }
     const repo = repos.get(repository);
     if (repo) repo.count += 1;
-    else repos.set(repository, { fullName: repository, name, count: 1 });
+    else
+      repos.set(repository, {
+        fullName: repository,
+        name,
+        count: 1,
+        pinned: pinPositions.has(repository.toLowerCase()),
+      });
   }
 
   return [...owners.entries()]
