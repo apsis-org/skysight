@@ -56,13 +56,26 @@ import {
   filterOptions,
   matchesFilters,
 } from "./lib/columnFilter";
-import { type RepoFilter, buildRepoTree, filterExists, matchesFilter } from "./lib/repoTree";
+import {
+  type RepoFilter,
+  buildRepoTree,
+  matchesFilter,
+  parseRepoFilter,
+  resolveFilter,
+} from "./lib/repoTree";
 import { sortItems } from "./lib/sort";
+import { readStorage, writeStorage } from "./lib/storage";
 import { matchesTitle, numberQuery, sortByNumber } from "./lib/titleFilter";
 import { isConfigured } from "./lib/views";
 import "./App.css";
 
 const KIND_LABEL: Record<ItemKind, string> = { issues: "issues", prs: "PRs" };
+
+/**
+ * Where the sidebar selection is stored (WebView localStorage). Each tab (owner) gets its own key
+ * with a `:<owner>` suffix, shared by issues, PRs, and all views of the tab.
+ */
+const REPO_FILTER_KEY = "skysight.repoFilter";
 
 /** No column filters applied. */
 const NO_SELECTION: ReadonlySet<string> = new Set();
@@ -186,7 +199,7 @@ function KindSwitch({
 /**
  * The list for the current view. Filter, selection, and search state live here,
  * and reset to their initial state when the tab, kind, or view changes (`key` changes).
- * Only column settings are reloaded from the values saved per tab (useColumnSettings).
+ * Only the sidebar selection and column settings (useColumnSettings) are reloaded from the values saved per tab.
  */
 function SectionPane({
   owner,
@@ -208,7 +221,7 @@ function SectionPane({
   onRefresh,
   onError,
 }: {
-  /** Owner of the tab. Column settings are saved per tab. */
+  /** Owner of the tab. The sidebar selection and column settings are saved per tab. */
   owner: string;
   data: SectionData | null;
   /** Views of the tab for `kind`. */
@@ -231,7 +244,12 @@ function SectionPane({
   onRefresh: () => void;
   onError: (error: AppError) => void;
 }) {
-  const [filter, setFilter] = useState<RepoFilter>({ kind: "all" });
+  /** What the user last selected in the sidebar. `null` if nothing has been selected in this tab yet. */
+  const [savedFilter, setSavedFilter] = useState<RepoFilter | null>(() =>
+    parseRepoFilter(readStorage(`${REPO_FILTER_KEY}:${owner}`)),
+  );
+  /** Shown instead while `savedFilter` has no rows. Never saved, so the user's selection comes back with its rows. */
+  const [substituteFilter, setSubstituteFilter] = useState<RepoFilter | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   /** Whether the detail panel for the selected row is open. While open, its content follows the selected row. */
   const [detailOpen, setDetailOpen] = useState(false);
@@ -259,11 +277,20 @@ function SectionPane({
 
   const items = useMemo(() => data?.items ?? [], [data]);
   const tree = useMemo(() => buildRepoTree(items, data?.repoOrder), [items, data]);
-  // If a refresh removes the rows of the selected owner/repository, go back to "All".
-  const activeFilter = useMemo<RepoFilter>(
-    () => (filterExists(tree, filter) ? filter : { kind: "all" }),
-    [tree, filter],
+  // If the saved owner/repository has no rows, show the top repository until it has some again.
+  const activeFilter = useMemo(
+    () => resolveFilter(tree, savedFilter, substituteFilter),
+    [tree, savedFilter, substituteFilter],
   );
+  // Remember the substitute during render (like selectedForNumber below), so it stays when a refresh changes the order.
+  // The "all" returned for an empty list is not a substitute.
+  const nextSubstitute = tree.length === 0 || activeFilter === savedFilter ? null : activeFilter;
+  if (nextSubstitute !== substituteFilter) setSubstituteFilter(nextSubstitute);
+  /** Select in the sidebar. The only place that changes the saved selection. */
+  const selectFilter = (next: RepoFilter) => {
+    setSavedFilter(next);
+    writeStorage(`${REPO_FILTER_KEY}:${owner}`, next);
+  };
   // Decide from all rows in the section so columns don't appear or disappear with filtering.
   const showStatus = useMemo(() => items.some(hasStatus), [items]);
   const columns = useMemo(
@@ -783,7 +810,7 @@ function SectionPane({
             tree={tree}
             total={items.length}
             filter={activeFilter}
-            onSelect={setFilter}
+            onSelect={selectFilter}
             onFocusList={focusList}
           />
         )}

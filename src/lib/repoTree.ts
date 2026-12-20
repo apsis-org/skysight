@@ -71,7 +71,7 @@ export function buildRepoTree(
     .sort((a, b) => byName(a.owner, b.owner));
 }
 
-/** Whether the filter target still exists in the current tree (to fall back to "all" if a refresh removed it). */
+/** Whether the filter target exists in the current tree (if not, `resolveFilter` picks another one). */
 export function filterExists(tree: readonly OwnerNode[], filter: RepoFilter): boolean {
   switch (filter.kind) {
     case "all":
@@ -81,6 +81,43 @@ export function filterExists(tree: readonly OwnerNode[], filter: RepoFilter): bo
     case "repo":
       return tree.some((o) => o.repos.some((r) => r.fullName === filter.fullName));
   }
+}
+
+/**
+ * Reads the saved filter. `null` (nothing selected yet) if missing or malformed,
+ * which is different from an explicitly selected "all".
+ */
+export function parseRepoFilter(json: string | null): RepoFilter | null {
+  if (!json) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (typeof value !== "object" || value === null) return null;
+  const { kind, owner, fullName } = value as Record<string, unknown>;
+  if (kind === "all") return { kind };
+  if (kind === "owner" && typeof owner === "string") return { kind, owner };
+  if (kind === "repo" && typeof fullName === "string") return { kind, fullName };
+  return null;
+}
+
+/**
+ * Decides which filter to show. The first one that exists in the tree wins:
+ * the saved filter, the substitute already on screen (so a refresh that changes the order doesn't switch repositories),
+ * then the top repository. An empty tree (including while loading) gives "all".
+ */
+export function resolveFilter(
+  tree: readonly OwnerNode[],
+  saved: RepoFilter | null,
+  substitute: RepoFilter | null,
+): RepoFilter {
+  const top = tree[0]?.repos[0];
+  if (!top) return { kind: "all" };
+  if (saved && filterExists(tree, saved)) return saved;
+  if (substitute && filterExists(tree, substitute)) return substitute;
+  return { kind: "repo", fullName: top.fullName };
 }
 
 /** Whether a row matches the filter. */
