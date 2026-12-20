@@ -39,7 +39,7 @@ import { useKeyboard } from "./hooks/useKeyboard";
 import { useLatest } from "./hooks/useLatest";
 import { useNow } from "./hooks/useNow";
 import { useSkysight } from "./hooks/useSkysight";
-import { indexAfterRemoval } from "./lib/cellEdit";
+import { EMPTY_DELTA, indexAfterRemoval, previewEdit } from "./lib/cellEdit";
 import {
   type ColumnId,
   type ColumnWidths,
@@ -237,7 +237,7 @@ function SectionPane({
   refreshing: boolean;
   /** While a dialog or the cell editor is open, the list's keyboard shortcuts are disabled. */
   keyboardEnabled: boolean;
-  /** The cell whose editor is open. */
+  /** The cell whose editor is open, with the changes made so far. */
   editing: CellEdit | null;
   onEditCell: (edit: CellEdit) => void;
   onKindChange: (kind: ItemKind) => void;
@@ -359,6 +359,12 @@ function SectionPane({
     const matched = filteredItems.filter((item) => matchesFilters(item, activeFilters));
     return searchedNumber !== null ? sortByNumber(matched) : sortItems(matched, sort);
   }, [filteredItems, activeFilters, sort, searchedNumber]);
+  // `visibleItems` as drawn: the row being edited shows the changes made so far.
+  // Applied after filtering and sorting, so the row stays where it is until the editor closes.
+  const shownItems = useMemo(
+    () => visibleItems.map((item) => previewEdit(item, editing)),
+    [visibleItems, editing],
+  );
   // Unless narrowed to a single repository (All, or an owner spanning multiple repositories),
   // show the repository name before the title so rows from different repositories can be told apart.
   const showRepo =
@@ -606,7 +612,7 @@ function SectionPane({
   const editCell = useCallback(
     (item: Item, field: EditField, anchor: HTMLElement) => {
       setSelectedId(item.id);
-      onEditCell({ owner, kind, item, field, anchor });
+      onEditCell({ owner, kind, item, field, anchor, delta: EMPTY_DELTA });
     },
     [onEditCell, owner, kind],
   );
@@ -614,7 +620,7 @@ function SectionPane({
   const selectItem = useCallback((item: Item) => setSelectedId(item.id), []);
 
   /** The row shown in the detail panel (the selected row; closes if filtering removes it from the list). */
-  const detailItem = detailOpen ? (visibleItems[selectedIndex] ?? null) : null;
+  const detailItem = detailOpen ? (shownItems[selectedIndex] ?? null) : null;
 
   /** Move focus to the list's selected row (or the first row if none) (when → is pressed in the sidebar). */
   const focusList = () => {
@@ -885,7 +891,7 @@ function SectionPane({
                   )}
                 />
                 <ul className="list-body">
-                  {visibleItems.map((item, index) => (
+                  {shownItems.map((item, index) => (
                     <ItemRow
                       key={item.id}
                       item={item}
@@ -1327,7 +1333,9 @@ export default function App() {
         <CellEditor
           key={`${cellEdit.item.id}:${cellEdit.field}`}
           edit={cellEdit}
+          onChange={(delta) => setCellEdit((prev) => prev && { ...prev, delta })}
           onClose={(delta) => {
+            // Both update the list in the same render, so the old value doesn't show in between.
             setCellEdit(null);
             const { owner, kind, item, field } = cellEdit;
             void sky.editItem(owner, kind, item, field, delta);

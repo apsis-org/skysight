@@ -1158,6 +1158,16 @@ kbd {
   outline-offset: -2px;
 }
 
+/* Says when changes are sent. Below the choices and outside their scrolling, so it is always visible. */
+.cell-editor-note {
+  flex: none;
+  margin: 6px 0 0;
+  padding: 6px 14px 0;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .cell-editor-error {
   margin: 0;
   padding: 4px 14px;
