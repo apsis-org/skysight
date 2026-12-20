@@ -6,6 +6,7 @@ import {
   addValue,
   applySavedView,
   buildView,
+  defaultViewName,
   describeView,
   isConfigured,
   isNameTaken,
@@ -115,6 +116,24 @@ describe("isNameTaken", () => {
     expect(isNameTaken(["Mine", "Bugs"], "MINE", "Mine")).toBe(false);
     expect(isNameTaken(["Mine", "Bugs"], "bugs", "Mine")).toBe(true);
     expect(isNameTaken(["Mine"], "Other", null)).toBe(false);
+  });
+});
+
+describe("defaultViewName", () => {
+  it("joins the conditions in display order", () => {
+    expect(defaultViewName(["all"], [])).toBe("All open");
+    expect(defaultViewName(["assignee", "author"], [])).toBe("Created by me, Assigned to me");
+  });
+
+  it("is empty without conditions", () => {
+    expect(defaultViewName([], ["All open"])).toBe("");
+  });
+
+  it("adds the first free number if the name is taken, ignoring case", () => {
+    expect(defaultViewName(["all"], ["All open"])).toBe("All open 2");
+    expect(defaultViewName(["all"], ["all OPEN", "ALL open 2"])).toBe("All open 3");
+    expect(defaultViewName(["all"], ["All open", "All open 3"])).toBe("All open 2");
+    expect(defaultViewName(["all"], ["All open 2"])).toBe("All open");
   });
 });
 
