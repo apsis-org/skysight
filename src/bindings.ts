@@ -40,6 +40,21 @@ export const commands = {
 	 *  The new interval takes effect immediately, without waiting for the next fetch (status is notified via `status-changed`).
 	 */
 	setPollInterval: (minutes: number, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("set_poll_interval", { minutes }, options)),
+	/**
+	 *  Labels, people or projects that can be chosen for an issue / PR, and which of them it has now.
+	 *  `id` is the row's `id` in the list (GraphQL node ID).
+	 */
+	getEditChoices: (id: string, field: EditField, options?: InvokeOptions) => typedError<EditChoice_Serialize[], AppError>(__TAURI_INVOKE("get_edit_choices", { id, field }, options)),
+	/**
+	 *  Changes the labels, assignees or projects of an issue / PR. Returns right away with the ID to pass to `undo_edit`
+	 *  (`null` if there is nothing to undo). Progress is notified via `section-updated`, and failure via `edit-failed`.
+	 */
+	editItem: (target: EditTarget, field: EditField, delta: Delta_Deserialize, options?: InvokeOptions) => typedError<number | null, AppError>(__TAURI_INVOKE("edit_item", { target, field, delta }, options)),
+	/**
+	 *  Undoes a change made with `edit_item`. Returns `true` if the item had already been removed from a project,
+	 *  so it is added back without its Status and other fields there.
+	 */
+	undoEdit: (change: number, options?: InvokeOptions) => typedError<boolean, AppError>(__TAURI_INVOKE("undo_edit", { change }, options)),
 	/**  Auth status, last updated time, remaining rate limit, and error. */
 	getStatus: (options?: InvokeOptions) => typedError<Status_Serialize, AppError>(__TAURI_INVOKE("get_status", undefined, options)),
 	/**  Opens a URL in the default browser. Only github.com URLs are allowed. */
@@ -50,6 +65,7 @@ export const commands = {
 
 /** Events */
 export const events = {
+	editFailed: makeEvent<EditFailed_Serialize, EditFailed_Deserialize>("edit-failed"),
 	sectionUpdated: makeEvent<SectionUpdated, SectionUpdated>("section-updated"),
 	sectionsChanged: makeEvent<SectionsChanged, SectionsChanged>("sections-changed"),
 	statusChanged: makeEvent<StatusChanged, StatusChanged>("status-changed"),
@@ -70,6 +86,10 @@ export type AppError =
 { kind: "config"; message: string } | 
 /**  There is no fetch setting for the given tab (account or org), e.g. it disappeared after the config file was reloaded. */
 { kind: "sectionNotFound"; message: string } | 
+/**  A change to an issue / PR could not be read or saved. */
+{ kind: "edit"; message: string } | 
+/**  The token lacks the `project` scope, which changing projects needs (`read:project` is not enough). */
+{ kind: "missingProjectScope" } | 
 /**  Tried to open a URL that is not allowed. */
 { kind: "urlNotAllowed"; message: string } | 
 /**  Anything else. */
@@ -118,6 +138,104 @@ export type Condition =
 "assignee" | 
 /**  Review requested from me (PRs only). */
 "reviewRequested";
+
+/**  Values added and removed. Only these are sent, so values the app doesn't know about are kept. */
+export type Delta = Delta_Serialize | Delta_Deserialize;
+
+/**  Values added and removed. Only these are sent, so values the app doesn't know about are kept. */
+export type Delta_Deserialize = {
+	add: EditValue_Deserialize[],
+	remove: EditValue_Deserialize[],
+};
+
+/**  Values added and removed. Only these are sent, so values the app doesn't know about are kept. */
+export type Delta_Serialize = {
+	add: EditValue_Serialize[],
+	remove: EditValue_Serialize[],
+};
+
+/**  A value offered in the cell editor. */
+export type EditChoice = EditChoice_Serialize | EditChoice_Deserialize;
+
+/**  A value offered in the cell editor. */
+export type EditChoice_Deserialize = {
+	value: EditValue_Deserialize,
+	/**  Whether the item has it now. */
+	selected: boolean,
+	/**  Why it can't be changed (e.g. `Archived`). `None` if it can. */
+	locked?: string | null,
+};
+
+/**  A value offered in the cell editor. */
+export type EditChoice_Serialize = {
+	value: EditValue_Serialize,
+	/**  Whether the item has it now. */
+	selected: boolean,
+	/**  Why it can't be changed (e.g. `Archived`). `None` if it can. */
+	locked: string | null,
+};
+
+/**  A change could not be saved. The list already shows the value before the change again. */
+export type EditFailed = EditFailed_Serialize | EditFailed_Deserialize;
+
+/**  A change could not be saved. The list already shows the value before the change again. */
+export type EditFailed_Deserialize = {
+	/**  ID returned by `edit_item`. `None` if it was an undo that failed, or the change had been undone. */
+	change?: number | null,
+	error: AppError,
+};
+
+/**  A change could not be saved. The list already shows the value before the change again. */
+export type EditFailed_Serialize = {
+	/**  ID returned by `edit_item`. `None` if it was an undo that failed, or the change had been undone. */
+	change: number | null,
+	error: AppError,
+};
+
+/**  A column that can be changed from the list. */
+export type EditField = "labels" | "assignees" | "project";
+
+/**  The item being changed. */
+export type EditTarget = {
+	/**  Tab and list the item was changed in (refreshed when the change progresses). */
+	sectionId: string,
+	kind: ItemKind,
+	/**  GraphQL node ID of the issue / PR. */
+	itemId: string,
+	/**  `owner/name#number`, shown in error messages. */
+	reference: string,
+};
+
+/**  A label, person, or project. */
+export type EditValue = EditValue_Serialize | EditValue_Deserialize;
+
+/**  A label, person, or project. */
+export type EditValue_Deserialize = {
+	/**  GraphQL node ID of the label, user, or project. */
+	id: string,
+	/**  Label name, login, or project title. */
+	name: string,
+	/**  Labels only. */
+	color?: string | null,
+	/**  People only. */
+	avatarUrl?: string | null,
+	/**  Projects only. */
+	url?: string | null,
+};
+
+/**  A label, person, or project. */
+export type EditValue_Serialize = {
+	/**  GraphQL node ID of the label, user, or project. */
+	id: string,
+	/**  Label name, login, or project title. */
+	name: string,
+	/**  Labels only. */
+	color: string | null,
+	/**  People only. */
+	avatarUrl: string | null,
+	/**  Projects only. */
+	url: string | null,
+};
 
 /**  Values offered in the view editor, collected from the items fetched so far. Each list is sorted by name. */
 export type FilterChoices = {
@@ -211,6 +329,10 @@ export type Item_Deserialize = {
 	 *  `None` for PRs without CI and for issues.
 	 */
 	checks?: string | null,
+	/**  Whether you have permission to change the labels. */
+	canLabel: boolean,
+	/**  Whether you have permission to change the assignees. */
+	canAssign: boolean,
 };
 
 /**  One list row (issue or PR). */
@@ -258,6 +380,10 @@ export type Item_Serialize = {
 	 *  `None` for PRs without CI and for issues.
 	 */
 	checks: string | null,
+	/**  Whether you have permission to change the labels. */
+	canLabel: boolean,
+	/**  Whether you have permission to change the assignees. */
+	canAssign: boolean,
 };
 
 /**  Label. `color` is GitHub's 6-digit hex value (without `#`). */

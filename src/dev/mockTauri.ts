@@ -5,11 +5,17 @@
  */
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { applyDelta } from "../lib/cellEdit";
 import { type FilterableItem, matchesFilters } from "../lib/columnFilter";
 import { CONDITION_OPTIONS } from "../lib/repoPicker";
 import { viewFilterValues } from "../lib/views";
 import type {
   Condition,
+  Delta_Serialize as Delta,
+  EditChoice_Serialize as EditChoice,
+  EditField,
+  EditTarget,
+  EditValue_Serialize as EditValue,
   FilterChoices,
   Item_Serialize as Item,
   ItemKind,
@@ -85,6 +91,9 @@ function item(
     linked: [],
     projects: [],
     checks: null,
+    // A repository without write access, to check cells that can't be changed.
+    canLabel: !repository.endsWith("/infra"),
+    canAssign: !repository.endsWith("/infra"),
     ...rest,
   };
 }
@@ -519,6 +528,67 @@ function filterChoices(owner: string, kind: ItemKind): FilterChoices {
   };
 }
 
+/** Projects of each owner, including ones no item is in. */
+const PROJECTS: Record<string, Project[]> = {
+  [VIEWER]: [project(VIEWER, 1, "Personal backlog"), project(VIEWER, 2, "Reading list")],
+  [ORG]: [
+    { title: "Platform roadmap", url: `https://github.com/orgs/${ORG}/projects/3` },
+    { title: "Incident follow-ups", url: `https://github.com/orgs/${ORG}/projects/5` },
+    { title: "Hiring", url: `https://github.com/orgs/${ORG}/projects/8` },
+  ],
+};
+
+const PEOPLE = [VIEWER, "mika-sato", "jonas-weber", "aoi-nakamura"];
+
+function editValue(id: string, name: string, rest: Partial<EditValue> = {}): EditValue {
+  return { id, name, color: null, avatarUrl: null, url: null, ...rest };
+}
+
+/** Finds the row and replaces it with the result of `change`. */
+function updateItem(id: string, change: (target: Item) => Item): void {
+  for (const lists of [ISSUES, PRS]) {
+    for (const items of Object.values(lists)) {
+      const index = items.findIndex((i) => i.id === id);
+      if (index >= 0) items[index] = change(items[index]);
+    }
+  }
+}
+
+function editChoices(id: string, field: EditField): EditChoice[] {
+  const target = [ISSUES, PRS]
+    .flatMap((lists) => Object.values(lists).flat())
+    .find((i) => i.id === id);
+  if (!target) throw new Error(`mockTauri: unknown item ${id}`);
+  const choices = {
+    labels: () =>
+      Object.values(L).map(({ name, color }) => ({
+        value: editValue(name, name, { color }),
+        selected: target.labels.some((label) => label.name === name),
+      })),
+    assignees: () =>
+      PEOPLE.map((login) => ({
+        value: editValue(login, login),
+        selected: target.assignees.some((p) => p.login === login),
+      })),
+    project: () =>
+      (PROJECTS[target.repository.split("/")[0]] ?? []).map(({ title, url }) => ({
+        value: editValue(url, title, { url }),
+        selected: target.projects.some((p) => p.url === url),
+      })),
+  }[field]();
+  return choices
+    .map((choice) => ({ ...choice, locked: null }))
+    .sort((a, b) => Number(b.selected) - Number(a.selected));
+}
+
+/** Changes that can be undone. The index is the change's ID. */
+const edits: { target: EditTarget; field: EditField; delta: Delta }[] = [];
+
+function applyEdit(target: EditTarget, field: EditField, delta: Delta): void {
+  updateItem(target.itemId, (i) => applyDelta(i, field, delta));
+  void emit("section-updated", { sectionId: target.sectionId, kind: target.kind });
+}
+
 const status: Status = {
   configPath: "~/.config/skysight/config.yml",
   configError: null,
@@ -555,6 +625,22 @@ function handle(cmd: string, args: Args): unknown {
       return null;
     case "get_filter_choices":
       return filterChoices(String(args?.owner), args?.kind as ItemKind);
+    case "get_edit_choices":
+      return editChoices(String(args?.id), args?.field as EditField);
+    case "edit_item": {
+      const edit = {
+        target: args?.target as EditTarget,
+        field: args?.field as EditField,
+        delta: args?.delta as Delta,
+      };
+      applyEdit(edit.target, edit.field, edit.delta);
+      return edits.push(edit) - 1;
+    }
+    case "undo_edit": {
+      const { target, field, delta } = edits[Number(args?.change)];
+      applyEdit(target, field, { add: delta.remove, remove: delta.add });
+      return false;
+    }
     case "set_up_owner": {
       const owner = owners.find((o) => o.id === args?.owner);
       const selection = args?.selection as Selection;

@@ -1,7 +1,10 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   type AppError,
+  type Delta_Serialize as Delta,
+  type EditField,
+  type Item_Serialize as Item,
   type ItemKind,
   type SectionData_Serialize as SectionData,
   type Selection,
@@ -11,6 +14,8 @@ import {
   commands,
   events,
 } from "../bindings";
+import type { UndoNotice } from "../components/UndoToast";
+import { FIELD_NOUN, applyDelta, isEmptyDelta } from "../lib/cellEdit";
 import { cycleIndex } from "../lib/keyboard";
 import { readStorage, writeStorage } from "../lib/storage";
 import { moveTab, orderTabs, parseTabOrder } from "../lib/tabOrder";
@@ -60,6 +65,10 @@ export function useSkysight() {
   const [data, setData] = useState<SectionData | null>(null);
   const [error, setError] = useState<AppError | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  /** Shown after a change until it disappears by itself, even when switching tabs or views. */
+  const [undoNotice, setUndoNotice] = useState<UndoNotice | null>(null);
+  /** Changes that failed. A failure can arrive before the change's ID does. */
+  const failedChanges = useRef(new Set<number>());
   /** Incrementing this refetches the current tab. */
   const [reloadToken, setReloadToken] = useState(0);
 
@@ -139,6 +148,13 @@ export function useSkysight() {
       events.sectionsChanged.listen(() => {
         // Load the views first, so a renamed or deleted view isn't requested by its old name.
         void loadSections().then(() => setReloadToken((t) => t + 1));
+      }),
+      events.editFailed.listen(({ payload }) => {
+        setError(payload.error);
+        const change = payload.change ?? null;
+        if (change === null) return;
+        failedChanges.current.add(change);
+        setUndoNotice((prev) => (prev?.change === change ? null : prev));
       }),
       events.statusChanged.listen(() => {
         void loadStatus();
@@ -291,6 +307,58 @@ export function useSkysight() {
     setError(result.status === "error" ? result.error : null);
   }, []);
 
+  /**
+   * Change the labels, assignees, or projects of an item in `owner`'s `kind` list. Shown right away; the Rust side then
+   * emits `section-updated` as the change progresses, and `edit-failed` if it can't be saved.
+   */
+  const editItem = useCallback(
+    async (owner: string, kind: ItemKind, item: Item, field: EditField, delta: Delta) => {
+      if (isEmptyDelta(delta)) return;
+      const reference = `${item.repository}#${item.number}`;
+      const target = { sectionId: owner, kind, itemId: item.id, reference };
+      const saving = commands.editItem(target, field, delta);
+      setError(null);
+      setData(
+        (prev) =>
+          prev && {
+            ...prev,
+            items: prev.items.map((i) => (i.id === item.id ? applyDelta(i, field, delta) : i)),
+          },
+      );
+      // A list requested before the change would show the old value again, so request a new one.
+      setReloadToken((t) => t + 1);
+      const result = await saving;
+      if (result.status === "error") {
+        setError(result.error);
+        setReloadToken((t) => t + 1);
+        return;
+      }
+      const change = result.data;
+      setUndoNotice(
+        change === null || failedChanges.current.has(change)
+          ? null
+          : { message: `Changed ${FIELD_NOUN[field]} of ${reference}`, change },
+      );
+    },
+    [],
+  );
+
+  const undoEdit = useCallback(async (change: number) => {
+    setUndoNotice(null);
+    const result = await commands.undoEdit(change);
+    if (result.status === "error") {
+      setError(result.error);
+    } else if (result.data) {
+      setUndoNotice({
+        message:
+          "Added back to the project, but its Status and other project fields could not be restored",
+        change: null,
+      });
+    }
+  }, []);
+
+  const dismissUndo = useCallback(() => setUndoNotice(null), []);
+
   /** Change the auto-refresh interval (minutes). Saved to the config file; the countdown restarts with the new interval. */
   const setPollInterval = useCallback(async (minutes: number) => {
     const result = await commands.setPollInterval(minutes);
@@ -327,5 +395,9 @@ export function useSkysight() {
     refresh,
     error,
     setError,
+    editItem,
+    undoNotice,
+    undoEdit,
+    dismissUndo,
   };
 }

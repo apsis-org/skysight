@@ -1081,6 +1081,88 @@ kbd {
   color: var(--muted);
 }
 
+/* Choice in a cell's editor: the checkbox with its name, and a link for projects. */
+.cell-editor-option {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+}
+
+.cell-editor-option .menu-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.cell-editor-link {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-right: 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.cell-editor-link:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.cell-editor-link:focus-visible {
+  outline-offset: -2px;
+}
+
+.cell-editor-error {
+  margin: 0;
+  padding: 4px 14px;
+  color: var(--error-fg);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* Message after a change, with "Undo". Floats above the status bar. */
+.undo-toast {
+  position: fixed;
+  bottom: 44px;
+  left: 50%;
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100vw - 32px);
+  padding: 8px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  transform: translateX(-50%);
+}
+
+.undo-toast:empty {
+  display: none;
+}
+
+.undo-toast button {
+  flex-shrink: 0;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.undo-toast button:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
 .menu-action:disabled {
   color: var(--muted);
   cursor: default;
@@ -1159,6 +1241,7 @@ kbd {
   font: inherit;
   text-align: left;
   cursor: pointer;
+  user-select: none;
 }
 
 /*
@@ -1521,6 +1604,35 @@ kbd {
   gap: 4px;
 }
 
+/*
+ * A cell that can be changed. Fills the row height so that empty cells can be clicked too, and shows a frame on hover and while its editor is open.
+ * The frame is drawn inside the cell, so it doesn't change the row height or the position of the markers.
+ */
+.cell-edit {
+  position: relative;
+  align-self: stretch;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
+
+.cell-edit:hover::after,
+.cell-edit[aria-expanded="true"]::after {
+  position: absolute;
+  inset: 3px 1px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  content: "";
+  pointer-events: none;
+}
+
+.cell-edit .chip-more {
+  cursor: pointer;
+}
+
 /* Center-aligned columns (Linked, person avatars) center the group of markers. */
 .cell-chips.align-center {
   justify-content: center;
@@ -1594,6 +1706,11 @@ kbd {
 
 .list:is(.wrap-title, .wrap-labels) .row > :is(.cell-chips, .cell-title) {
   min-height: calc(var(--row-height) - 1px);
+}
+
+/* In taller rows, stay at the first line like the other columns. */
+.list:is(.wrap-title, .wrap-labels) .row > .cell-edit {
+  align-self: start;
 }
 
 /* Titles wrap instead of truncating. Line height and vertical padding are chosen so a single line lands where it does now (19 + 8 × 2 = 35). */
@@ -1692,16 +1809,11 @@ kbd {
   text-decoration: underline;
 }
 
-/* The project the issue belongs to. Clicking opens the project. Long names are truncated like labels. */
+/* The project the issue belongs to. Long names are truncated like labels. */
 .badge.project {
   max-width: min(160px, 100%);
   overflow: hidden;
   text-overflow: ellipsis;
-  cursor: pointer;
-}
-
-.badge.project:hover {
-  text-decoration: underline;
 }
 
 /* State of the linked item. Follows GitHub's color coding (draft stays the .badge gray). */

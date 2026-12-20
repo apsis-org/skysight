@@ -2,6 +2,7 @@ mod auth;
 mod cache;
 mod commands;
 mod config;
+mod edit;
 mod error;
 mod github;
 mod poller;
@@ -33,6 +34,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::get_filter_choices,
             commands::set_hidden,
             commands::set_poll_interval,
+            commands::get_edit_choices,
+            commands::edit_item,
+            commands::undo_edit,
             commands::get_status,
             commands::open_url,
             commands::restart_app,
@@ -41,6 +45,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             poller::SectionUpdated,
             poller::SectionsChanged,
             poller::StatusChanged,
+            poller::EditFailed,
         ])
 }
 
@@ -66,6 +71,7 @@ pub fn run() {
     if updater::is_enabled() {
         app = app.plugin(tauri_plugin_updater::Builder::new().build());
     }
+    let quitting = Arc::clone(&engine);
     app.manage(Arc::clone(&engine))
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
@@ -77,8 +83,14 @@ pub fn run() {
             tauri::async_runtime::spawn(updater::run(handle, engine));
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        // `Exit` also comes for ⌘Q and restarts, which `ExitRequested` doesn't always do.
+        .run(move |app, event| {
+            if let tauri::RunEvent::Exit = event {
+                quitting.finish_edits(app);
+            }
+        });
 }
 
 #[cfg(test)]

@@ -11,6 +11,8 @@
       "nodes": [
         {
           "__typename": "Issue",
+          "viewerCanLabel": true,
+          "viewerCanAssign": false,
           "id": "I_kwDOAAAAAA",
           "number": 412,
           "title": "Can't create recurring tasks in Atlas",
