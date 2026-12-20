@@ -1,4 +1,5 @@
 import type {
+  Condition,
   ItemKind,
   SectionSummary_Serialize as SectionSummary,
   Selection,
@@ -6,7 +7,7 @@ import type {
   ViewSummary_Serialize as ViewSummary,
 } from "../bindings";
 import { type FilterColumn, NO_PROJECT, filterOptionLabel } from "./columnFilter";
-import { describeSelection } from "./repoPicker";
+import { describeConditions, describeSelection } from "./repoPicker";
 
 type SectionViews = Pick<SectionSummary, "issues" | "prs">;
 
@@ -151,6 +152,18 @@ export function isNameTaken(
   const key = nameKey(name);
   if (original !== null && key === nameKey(original)) return false;
   return names.some((other) => nameKey(other) === key);
+}
+
+/**
+ * Name a new view starts with: its conditions, numbered from 2 if another view already uses that name.
+ * Empty without conditions.
+ */
+export function defaultViewName(conditions: Iterable<Condition>, names: readonly string[]): string {
+  const base = describeConditions(conditions);
+  if (!base) return "";
+  let name = base;
+  for (let n = 2; isNameTaken(names, name, null); n++) name = `${base} ${n}`;
+  return name;
 }
 
 /** Adds a value unless it is empty or already there (regardless of case). */

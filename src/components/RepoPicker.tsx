@@ -22,6 +22,7 @@ import {
   VIEW_FILTERS,
   VIEW_FILTER_LABEL,
   buildView,
+  defaultViewName,
   isNameTaken,
   viewFilterValues,
 } from "../lib/views";
@@ -86,7 +87,8 @@ export function RepoPicker({
   const repoSource = target.mode === "view" ? (target.view ?? target.base) : null;
   const [repos, setRepos] = useState<RepoInfo[] | null>(null);
   const [loadError, setLoadError] = useState<AppError | null>(null);
-  const [name, setName] = useState(original?.name ?? "");
+  // `null` until the name is edited. An emptied name is "", so the default doesn't come back.
+  const [typedName, setTypedName] = useState<string | null>(original?.name ?? null);
   const [allRepos, setAllRepos] = useState(repoSource?.allRepos ?? false);
   const [selected, setSelected] = useState<ReadonlySet<string>>(
     () => new Set(repoSource?.repos ?? []),
@@ -105,8 +107,13 @@ export function RepoPicker({
   const isNewView = kind !== null && original === null;
 
   useEffect(() => {
-    // A new view needs a name, so start there.
-    (isNewView ? nameRef : dialogRef).current?.focus();
+    if (isNewView) {
+      // Start at the name, selected so that typing replaces the default.
+      nameRef.current?.focus();
+      nameRef.current?.select();
+    } else {
+      dialogRef.current?.focus();
+    }
   }, [isNewView]);
 
   useEffect(() => {
@@ -142,6 +149,7 @@ export function RepoPicker({
     [repos, selected, query],
   );
   const selection = buildSelection(allRepos, selected, conditions);
+  const name = typedName ?? defaultViewName(conditions, viewNames);
   const nameTaken = kind !== null && isNameTaken(viewNames, name, original?.name ?? null);
   const view = kind === null ? null : buildView(name, selection, filters);
   const canSave = kind === null ? selection !== null : view !== null && !nameTaken;
@@ -234,7 +242,7 @@ export function RepoPicker({
                 value={name}
                 aria-invalid={nameTaken}
                 aria-describedby={nameTaken ? "picker-name-error" : undefined}
-                onChange={(event) => setName(event.target.value)}
+                onChange={(event) => setTypedName(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && !event.nativeEvent.isComposing) save();
                 }}

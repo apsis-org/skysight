@@ -87,6 +87,14 @@ export function buildSelection(
   };
 }
 
+/** Labels of the conditions in display order, joined with commas. Empty without conditions. */
+export function describeConditions(conditions: Iterable<Condition>): string {
+  const chosen = new Set(conditions);
+  return CONDITION_OPTIONS.filter((option) => chosen.has(option.value))
+    .map((option) => option.label)
+    .join(", ");
+}
+
 /** Summary of the repositories and conditions of a view. */
 export function describeSelection(selection: Selection): string {
   const repos = selection.allRepos
@@ -94,10 +102,5 @@ export function describeSelection(selection: Selection): string {
     : selection.repos.length === 1
       ? selection.repos[0]
       : `${selection.repos.length} repositories`;
-  const conditions = CONDITION_OPTIONS.filter((option) =>
-    selection.conditions.includes(option.value),
-  )
-    .map((option) => option.label)
-    .join(", ");
-  return `${repos} · ${conditions}`;
+  return `${repos} · ${describeConditions(selection.conditions)}`;
 }
