@@ -25,20 +25,20 @@ describe("buildRepoTree", () => {
       {
         owner: "apsis-org",
         count: 1,
-        repos: [{ fullName: "apsis-org/web", name: "web", count: 1 }],
+        repos: [{ fullName: "apsis-org/web", name: "web", count: 1, pinned: false }],
       },
       {
         owner: "Coralworks-Dev",
         count: 4,
         repos: [
-          { fullName: "Coralworks-Dev/atlas.app", name: "atlas.app", count: 3 },
-          { fullName: "Coralworks-Dev/inkwell", name: "inkwell", count: 1 },
+          { fullName: "Coralworks-Dev/atlas.app", name: "atlas.app", count: 3, pinned: false },
+          { fullName: "Coralworks-Dev/inkwell", name: "inkwell", count: 1, pinned: false },
         ],
       },
       {
         owner: "novaworks-team",
         count: 2,
-        repos: [{ fullName: "novaworks-team/studio", name: "studio", count: 2 }],
+        repos: [{ fullName: "novaworks-team/studio", name: "studio", count: 2, pinned: false }],
       },
     ]);
   });
@@ -58,6 +58,32 @@ describe("buildRepoTree", () => {
 
   it("repoOrder does not change the owner order", () => {
     const tree = buildRepoTree(items, ["novaworks-team/studio"]);
+    expect(tree.map((o) => o.owner)).toEqual(["apsis-org", "Coralworks-Dev", "novaworks-team"]);
+  });
+
+  it("puts pinned repositories first in the order they were pinned, then repoOrder, then by name", () => {
+    const [owner] = buildRepoTree(
+      [
+        { repository: "apsis-org/web" },
+        { repository: "apsis-org/api" },
+        { repository: "apsis-org/admin" },
+        { repository: "apsis-org/zeta" },
+        { repository: "apsis-org/docs" },
+      ],
+      ["apsis-org/zeta", "apsis-org/api"],
+      ["Apsis-Org/WEB", "apsis-org/missing", "apsis-org/api"],
+    );
+    expect(owner.repos.map((r) => [r.name, r.pinned])).toEqual([
+      ["web", true],
+      ["api", true],
+      ["zeta", false],
+      ["admin", false],
+      ["docs", false],
+    ]);
+  });
+
+  it("pins do not change the owner order", () => {
+    const tree = buildRepoTree(items, [], ["novaworks-team/studio"]);
     expect(tree.map((o) => o.owner)).toEqual(["apsis-org", "Coralworks-Dev", "novaworks-team"]);
   });
 

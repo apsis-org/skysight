@@ -52,7 +52,7 @@ owners:
       - name: To review
         repos: [studio, api]
         conditions: [reviewRequested]
-    repoOrder: [novaworks-team/api, novaworks-team/studio] # Sidebar order (others follow by name)
+    repoOrder: [novaworks-team/api, novaworks-team/studio] # Sidebar order (after pinned repositories; others follow by name)
 
 hiddenOwners: [hidden-org-example] # Owners with no tab; they are not fetched
 ```
@@ -82,6 +82,12 @@ Each tab has its own views for issues and for PRs. Click a view to switch to it,
 
 API usage depends on the number of different searches, not on the number of views: views with the same repositories and conditions share one search, and the fields that narrow a view down are applied inside the app. Every 100 results cost 4 points for issues and 6 points for PRs, out of GitHub's limit of 5,000 points per hour. A search returns at most 1,000 results, the most recently updated first; Skysight tells you when a view may be missing older ones.
 
+## Pinning repositories
+
+To keep a repository at the top of the sidebar, hover over it and click the pin to the left of its name, or press `Shift+P` while it is selected in the sidebar. Do the same again to unpin it. Pinned repositories are listed in the order you pinned them, ahead of those in `repoOrder`.
+
+Pins are kept separately for each tab and are stored in the app, not in the config file. A pinned repository with no items to show is hidden like any other, and returns to the top when it has some again.
+
 ## Changing labels, assignees, and projects
 
 Click a cell in the Labels, Assignees, or Project column to change it. Check or uncheck values, then click outside the popup or press `Esc`: the changes are sent to GitHub when it closes, and **Undo** is offered for about 10 seconds. Cells you don't have permission to change open the details, like the rest of the row.
@@ -102,6 +108,7 @@ Click a cell in the Labels, Assignees, or Project column to change it. Check or 
 | `←` (list row)       | Move to the sidebar                                                      |
 | `→` (sidebar)        | Return to the list                                                       |
 | `↑` / `↓` (sidebar)  | Move between repositories to filter. `↑` at the top moves to the tab bar |
+| `Shift+P` (sidebar)  | Pin or unpin the selected repository                                     |
 | `←` / `→` (tab bar)  | Switch tabs. `↓` returns to the sidebar                                  |
 | `r`                  | Refresh the current section                                              |
 | `/`                  | Filter by title (`Esc` to close)                                         |

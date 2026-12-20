@@ -1,7 +1,7 @@
 import { type PointerEvent, useLayoutEffect, useRef, useState } from "react";
 import type { OwnerNode, RepoFilter } from "../lib/repoTree";
 import { focusActiveTab } from "../lib/focusTargets";
-import { ChevronIcon } from "./Icons";
+import { ChevronIcon, PinIcon } from "./Icons";
 import {
   DEFAULT_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH,
@@ -69,18 +69,22 @@ function sameFilter(a: RepoFilter, b: RepoFilter): boolean {
  * Resizable with the handle on the right edge, up to the width at which all names and counts fit without overlapping.
  * With the keyboard, ↑↓ move between items and filter immediately (skipping repositories of collapsed owners),
  * ↑ at the top moves to the tab strip, and → moves to the list.
+ * Repositories can be pinned to the top with the button left of the name, or with Shift+P on the focused one.
  */
 export function RepoSidebar({
   tree,
   total,
   filter,
   onSelect,
+  onTogglePin,
   onFocusList,
 }: {
   tree: readonly OwnerNode[];
   total: number;
   filter: RepoFilter;
   onSelect: (filter: RepoFilter) => void;
+  /** Pin or unpin a repository (`owner/name`). */
+  onTogglePin: (fullName: string) => void;
   /** Move focus to the selected row in the list (→ key). */
   onFocusList: () => void;
 }) {
@@ -90,12 +94,20 @@ export function RepoSidebar({
   /** Maximum width (measured). `null` until measured. */
   const [fitWidth, setFitWidth] = useState<number | null>(null);
   const navRef = useRef<HTMLElement>(null);
+  /** The item just pinned or unpinned with the keyboard, to be scrolled into view at its new position. */
+  const movedItem = useRef<HTMLElement | null>(null);
   const drag = useRef<{ startX: number; startWidth: number } | null>(null);
 
   // Re-measure when names or counts change. Measured before paint, so a width over the limit never flashes.
   useLayoutEffect(() => {
     if (navRef.current) setFitWidth(measureFitWidth(navRef.current));
   }, [tree, total]);
+
+  // Pinning moves the item, possibly out of view, so follow it (React keeps the focus on it).
+  useLayoutEffect(() => {
+    movedItem.current?.scrollIntoView({ block: "nearest" });
+    movedItem.current = null;
+  }, [tree]);
 
   const width = clampSidebarWidth(savedWidth ?? DEFAULT_SIDEBAR_WIDTH, fitWidth);
 
@@ -158,7 +170,18 @@ export function RepoSidebar({
         onKeyDown={(event) => {
           const current = event.target;
           if (!(current instanceof HTMLElement) || !current.classList.contains("side-item")) return;
-          if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+          if (event.metaKey || event.ctrlKey || event.altKey) return;
+          // With Caps Lock on, Shift+P gives a lowercase "p".
+          if (event.shiftKey && event.key.toLowerCase() === "p") {
+            event.preventDefault();
+            if (event.repeat || !current.dataset.filter) return;
+            const target = JSON.parse(current.dataset.filter) as RepoFilter;
+            if (target.kind !== "repo") return;
+            movedItem.current = current;
+            onTogglePin(target.fullName);
+            return;
+          }
+          if (event.shiftKey) return;
           if (event.key === "ArrowRight") {
             event.preventDefault();
             onFocusList();
@@ -211,13 +234,24 @@ export function RepoSidebar({
               {/* Keep rendering when collapsed and only hide it (to measure the maximum width). */}
               <div className={`side-repos${open ? "" : " collapsed"}`}>
                 {owner.repos.map((repo) => (
-                  <div key={repo.fullName}>
+                  <div key={repo.fullName} className="side-repo-row">
                     {item(
                       { kind: "repo", fullName: repo.fullName },
                       repo.name,
                       repo.count,
                       "side-repo",
                     )}
+                    {/* A sibling laid over the item's left padding, since buttons can't be nested. */}
+                    <button
+                      type="button"
+                      className="side-pin"
+                      aria-pressed={repo.pinned}
+                      aria-label={`Pin ${repo.name}`}
+                      title={repo.pinned ? "Unpin (Shift+P)" : "Pin to top (Shift+P)"}
+                      onClick={() => onTogglePin(repo.fullName)}
+                    >
+                      <PinIcon filled={repo.pinned} />
+                    </button>
                   </div>
                 ))}
               </div>

@@ -692,8 +692,49 @@ kbd {
   padding-left: 32px;
 }
 
-.side-item:hover {
+.side-item:hover,
+.side-repo-row:hover .side-item:not(.selected) {
   background: var(--hover);
+}
+
+.side-repo-row {
+  position: relative;
+}
+
+/*
+ * Pin button. Laid over the space left of the repository name, aligned with the expand/collapse button.
+ * Always visible while pinned; otherwise only while the row is hovered (or the button itself is focused).
+ */
+.side-pin {
+  position: absolute;
+  top: 0;
+  left: 4px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+  opacity: 0;
+}
+
+.side-repo-row:hover .side-pin,
+.side-pin:focus-visible,
+.side-pin[aria-pressed="true"] {
+  opacity: 1;
+}
+
+.side-pin:hover {
+  color: var(--fg);
+}
+
+.side-pin:focus-visible {
+  outline-offset: -1px;
 }
 
 .side-item:focus-visible {

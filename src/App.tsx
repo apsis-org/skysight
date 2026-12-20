@@ -63,6 +63,7 @@ import {
   parseRepoFilter,
   resolveFilter,
 } from "./lib/repoTree";
+import { parseRepoPins, toggleRepoPin } from "./lib/repoPins";
 import { sortItems } from "./lib/sort";
 import { readStorage, writeStorage } from "./lib/storage";
 import { matchesTitle, numberQuery, sortByNumber } from "./lib/titleFilter";
@@ -76,6 +77,9 @@ const KIND_LABEL: Record<ItemKind, string> = { issues: "issues", prs: "PRs" };
  * with a `:<owner>` suffix, shared by issues, PRs, and all views of the tab.
  */
 const REPO_FILTER_KEY = "skysight.repoFilter";
+
+/** Where the pinned repositories are stored (WebView localStorage), per tab like `REPO_FILTER_KEY`. */
+const PINNED_REPOS_KEY = "skysight.pinnedRepos";
 
 /** No column filters applied. */
 const NO_SELECTION: ReadonlySet<string> = new Set();
@@ -199,7 +203,7 @@ function KindSwitch({
 /**
  * The list for the current view. Filter, selection, and search state live here,
  * and reset to their initial state when the tab, kind, or view changes (`key` changes).
- * Only the sidebar selection and column settings (useColumnSettings) are reloaded from the values saved per tab.
+ * Only the sidebar selection, pinned repositories, and column settings (useColumnSettings) are reloaded from the values saved per tab.
  */
 function SectionPane({
   owner,
@@ -221,7 +225,7 @@ function SectionPane({
   onRefresh,
   onError,
 }: {
-  /** Owner of the tab. The sidebar selection and column settings are saved per tab. */
+  /** Owner of the tab. The sidebar selection, pinned repositories, and column settings are saved per tab. */
   owner: string;
   data: SectionData | null;
   /** Views of the tab for `kind`. */
@@ -250,6 +254,10 @@ function SectionPane({
   );
   /** Shown instead while `savedFilter` has no rows. Never saved, so the user's selection comes back with its rows. */
   const [substituteFilter, setSubstituteFilter] = useState<RepoFilter | null>(null);
+  /** Repositories pinned to the top of the sidebar, in the order they were pinned. */
+  const [pinnedRepos, setPinnedRepos] = useState<readonly string[]>(() =>
+    parseRepoPins(readStorage(`${PINNED_REPOS_KEY}:${owner}`)),
+  );
   const [selectedId, setSelectedId] = useState<string | null>(null);
   /** Whether the detail panel for the selected row is open. While open, its content follows the selected row. */
   const [detailOpen, setDetailOpen] = useState(false);
@@ -276,7 +284,10 @@ function SectionPane({
   const { filters, setFilter: setColumnFilter } = columnSettings;
 
   const items = useMemo(() => data?.items ?? [], [data]);
-  const tree = useMemo(() => buildRepoTree(items, data?.repoOrder), [items, data]);
+  const tree = useMemo(
+    () => buildRepoTree(items, data?.repoOrder, pinnedRepos),
+    [items, data, pinnedRepos],
+  );
   // If the saved owner/repository has no rows, show the top repository until it has some again.
   const activeFilter = useMemo(
     () => resolveFilter(tree, savedFilter, substituteFilter),
@@ -290,6 +301,11 @@ function SectionPane({
   const selectFilter = (next: RepoFilter) => {
     setSavedFilter(next);
     writeStorage(`${REPO_FILTER_KEY}:${owner}`, next);
+  };
+  const togglePin = (fullName: string) => {
+    const next = toggleRepoPin(pinnedRepos, fullName);
+    setPinnedRepos(next);
+    writeStorage(`${PINNED_REPOS_KEY}:${owner}`, next);
   };
   // Decide from all rows in the section so columns don't appear or disappear with filtering.
   const showStatus = useMemo(() => items.some(hasStatus), [items]);
@@ -811,6 +827,7 @@ function SectionPane({
             total={items.length}
             filter={activeFilter}
             onSelect={selectFilter}
+            onTogglePin={togglePin}
             onFocusList={focusList}
           />
         )}

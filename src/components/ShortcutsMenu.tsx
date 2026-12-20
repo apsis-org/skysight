@@ -41,6 +41,7 @@ const GROUPS: readonly { title: string; items: readonly { keys: string[]; label:
     title: "Sidebar",
     items: [
       { keys: ["↓", "↑"], label: "Next / previous repository" },
+      { keys: ["⇧ P"], label: "Pin / unpin repository" },
       { keys: ["↑"], label: "Go to tabs (from the top)" },
       { keys: ["→"], label: "Back to list" },
     ],

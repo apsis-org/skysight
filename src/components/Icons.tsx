@@ -113,6 +113,19 @@ export function ChevronIcon() {
   );
 }
 
+/** Pin (keep a repository at the top of the sidebar). Filled while pinned. */
+export function PinIcon({ filled }: { filled: boolean }) {
+  return (
+    <Icon size={12}>
+      <path
+        d="M5.5 2h5M6.25 2v4.25L4 9.5h8L9.75 6.25V2"
+        fill={filled ? "currentColor" : undefined}
+      />
+      <path d="M8 9.5V14" />
+    </Icon>
+  );
+}
+
 /** Open externally (arrow pointing up-right). */
 export function ExternalIcon() {
   return (
