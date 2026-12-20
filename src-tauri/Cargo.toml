@@ -1,6 +1,6 @@
 [package]
 name = "skysight"
-version = "1.2.0"
+version = "1.3.0"
 description = "Desktop app for viewing GitHub issues and PRs across multiple owners"
 license = "MIT"
 repository = "https://github.com/apsis-org/skysight"
