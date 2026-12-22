@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.3.0](https://github.com/apsis-org/skysight/compare/v1.2.0...v1.3.0) (2026-12-20)
+
+
+### Features
+
+* Name new views after the checked Show options by default ([fdc240b](https://github.com/apsis-org/skysight/commit/fdc240beda992e7d5cf89011330cdf30e8fa09a9))
+* Pin repositories to the top of the sidebar ([ec20db9](https://github.com/apsis-org/skysight/commit/ec20db9c9d388283c6ecd6870012aa877124d7c9))
+* Show checked values in the list before the cell editor closes ([83529ca](https://github.com/apsis-org/skysight/commit/83529ca4598b03d5c32a262db979dcd9024d86d8))
+
 ## [1.2.0](https://github.com/apsis-org/skysight/compare/v1.1.0...v1.2.0) (2026-12-20)
 
 
