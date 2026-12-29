@@ -7,7 +7,7 @@ import {
   commands,
 } from "../bindings";
 import { searchChoices } from "../lib/cellEdit";
-import { errorMessage } from "../lib/errorMessage";
+import { loadErrorMessage } from "../lib/errorMessage";
 import { CHOICE_TEXT, ChoiceName, MAX_SHOWN } from "./ChoiceName";
 
 /**
@@ -100,7 +100,7 @@ export function ChoiceField({
           : choices.length === 0
             ? text.none
             : "None";
-  const note = unavailable ?? (error && errorMessage(error));
+  const note = unavailable ?? (error && loadErrorMessage(error));
 
   return (
     <div className="filter-field choice-field">

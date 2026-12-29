@@ -8,7 +8,7 @@ import {
   commands,
 } from "../bindings";
 import { useLatest } from "../hooks/useLatest";
-import { errorMessage } from "../lib/errorMessage";
+import { errorMessage, loadErrorMessage } from "../lib/errorMessage";
 import { EMPTY_DRAFT, buildIssue, forAnotherRepo, hasInput, initialRepo } from "../lib/newIssue";
 import { ChoiceField } from "./ChoiceField";
 import { ChevronIcon } from "./Icons";
@@ -211,7 +211,7 @@ export function NewIssueDialog({
                 </span>
                 {loadError && (
                   <p className="picker-note error-text">
-                    {errorMessage(loadError)}{" "}
+                    {loadErrorMessage(loadError)}{" "}
                     <button
                       type="button"
                       className="picker-link"

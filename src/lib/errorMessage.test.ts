@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { errorMessage } from "./errorMessage";
+import { errorMessage, loadErrorMessage } from "./errorMessage";
 
 describe("errorMessage", () => {
   it("tells a refused issue from one that may have been created", () => {
@@ -8,5 +8,19 @@ describe("errorMessage", () => {
     expect(refused).toBe("Could not create the issue: No");
     expect(unknown).toContain("may have been created");
     expect(unknown).toContain("Check GitHub");
+  });
+});
+
+describe("loadErrorMessage", () => {
+  it("asks to try again when offline, instead of promising a refetch", () => {
+    const message = loadErrorMessage({ kind: "network", message: "timed out" });
+    expect(message).toContain("try again");
+    expect(message).toContain("timed out");
+    expect(message).not.toContain("refetches");
+  });
+
+  it("keeps the usual message for other errors", () => {
+    const error = { kind: "missingProjectScope" } as const;
+    expect(loadErrorMessage(error)).toBe(errorMessage(error));
   });
 });

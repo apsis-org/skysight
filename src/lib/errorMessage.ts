@@ -29,3 +29,10 @@ export function errorMessage(error: AppError): string {
       return `Unexpected error: ${error.message}`;
   }
 }
+
+/** Like `errorMessage`, for something read only once and shown with a "Try again" button: it isn't refetched by itself. */
+export function loadErrorMessage(error: AppError): string {
+  return error.kind === "network"
+    ? `Cannot connect to GitHub. Check your connection, then try again. (${error.message})`
+    : errorMessage(error);
+}
