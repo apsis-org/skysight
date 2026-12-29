@@ -256,6 +256,7 @@ function Field({ name, children }: { name: string; children: ReactNode }) {
 export function DetailPanel({
   owner,
   item: row,
+  isListed,
   now,
   onClose,
   onOpenUrl,
@@ -266,6 +267,8 @@ export function DetailPanel({
   owner: string;
   /** The row in the list. May be older than what is shown here. */
   item: Item;
+  /** Whether the row is still in the list. It leaves when the PR is merged or closed. */
+  isListed: boolean;
   now: Date;
   onClose: () => void;
   /** Open a github.com URL in the browser. */
@@ -277,7 +280,7 @@ export function DetailPanel({
 }) {
   /** Incremented to read the PR again. */
   const [reloads, reload] = useReducer((n: number) => n + 1, 0);
-  const { status: prStatus, error: statusError, checking } = usePrStatus(row, reloads);
+  const { status: prStatus, error: statusError, checking } = usePrStatus(row, isListed, reloads);
   const item = withStatus(row, prStatus);
   const { detail, error } = useItemDetail(item, reloads);
   const work = useSyncExternalStore(subscribePrWork, () => getPrWork(row.id));

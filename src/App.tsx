@@ -983,6 +983,7 @@ function SectionPane({
           <DetailPanel
             owner={owner}
             item={detailItem}
+            isListed={!removedPr}
             now={now}
             onClose={() => {
               if (isInDetail(document.activeElement)) focusList();
