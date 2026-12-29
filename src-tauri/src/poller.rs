@@ -47,7 +47,7 @@ const FIND_CREATED_AFTER: [Duration; 5] = [
     Duration::from_secs(4),
     Duration::from_secs(8),
     Duration::from_secs(15),
-    Duration::from_secs(25),
+    Duration::from_secs(15),
 ];
 /// Stops looking for an issue just created after this, including the time the searches take.
 const FIND_CREATED_TIMEOUT: Duration = Duration::from_secs(60);
@@ -198,12 +198,17 @@ fn issue_searches(config: &Config, owner: &str) -> Vec<Search> {
         .collect()
 }
 
-/// Whether any of the searches has found the item.
-fn is_found(cache: &Cache, searches: &[Search], item_id: &str) -> bool {
+/// Those of the searches that have not found the item.
+fn searches_without(cache: &Cache, searches: Vec<Search>, item_id: &str) -> Vec<Search> {
     searches
-        .iter()
-        .filter_map(|s| cache.get_fetched(&s.query)?.result.clone())
-        .any(|result| result.items.iter().any(|item| item.id == item_id))
+        .into_iter()
+        .filter(|s| {
+            !cache
+                .get_fetched(&s.query)
+                .and_then(|stored| stored.result.clone())
+                .is_some_and(|result| result.items.iter().any(|item| item.id == item_id))
+        })
+        .collect()
 }
 
 /// Searches that have no result yet (what to fetch after the views were changed).
@@ -332,6 +337,8 @@ pub struct Engine {
     fetch_locks: Mutex<HashMap<String, FetchLock>>,
     /// Locks so changes to the same field of the same item are sent one at a time.
     edit_locks: Mutex<HashMap<EditKey, FetchLock>>,
+    /// Held for reading while an issue is being created and added to projects, so quitting can wait for it.
+    creating: tokio::sync::RwLock<()>,
     /// Set while quitting: the UI is going away, so it is no longer notified of changes.
     quitting: AtomicBool,
 }
@@ -392,6 +399,7 @@ impl Engine {
             viewer: RwLock::new(None),
             fetch_locks: Mutex::new(HashMap::new()),
             edit_locks: Mutex::new(HashMap::new()),
+            creating: tokio::sync::RwLock::new(()),
             quitting: AtomicBool::new(false),
         })
     }
@@ -876,6 +884,7 @@ impl Engine {
     }
 
     /// Creates an issue, then refetches the issue lists of `owner`'s tab in the background until it shows up there.
+    /// Some of its searches may never find the issue, so the number of attempts is limited.
     pub async fn create_issue(
         self: &Arc<Self>,
         app: &AppHandle,
@@ -884,6 +893,7 @@ impl Engine {
     ) -> Result<CreatedIssue, AppError> {
         let gh_path = self.gh_path()?;
         let client = &self.client;
+        let creating = self.creating.read().await;
         let (id, created) = create::create(
             issue,
             || self.token(gh_path.clone()),
@@ -891,6 +901,7 @@ impl Engine {
             |token, body| async move { github::try_send(client, &token, &body).await },
         )
         .await?;
+        drop(creating);
         let engine = Arc::clone(self);
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -904,17 +915,18 @@ impl Engine {
     async fn find_created(&self, app: &AppHandle, owner: &str, id: &str) {
         for wait in FIND_CREATED_AFTER {
             tokio::time::sleep(wait).await;
+            // Leave it to the next refresh when close to the rate limit.
+            if self.status().is_ok_and(|s| s.slowed_down) {
+                return;
+            }
             let searches = self
                 .read_config(|state| issue_searches(&state.config, owner))
                 .unwrap_or_default();
-            // It may have been found by a refresh in the meantime.
-            if searches.is_empty() || is_found(&self.cache, &searches, id) {
+            let remaining = searches_without(&self.cache, searches, id);
+            if remaining.is_empty() {
                 return;
             }
-            self.fetch_searches(app, searches.clone(), now()).await;
-            if is_found(&self.cache, &searches, id) {
-                return;
-            }
+            self.fetch_searches(app, remaining, now()).await;
         }
     }
 
@@ -1061,7 +1073,7 @@ impl Engine {
         }
     }
 
-    /// Sends what hasn't been sent yet before the app quits, waiting up to `QUIT_TIMEOUT`.
+    /// Sends what hasn't been sent yet and finishes creating an issue before the app quits, waiting up to `QUIT_TIMEOUT`.
     pub fn finish_edits(&self, app: &AppHandle) {
         self.quitting.store(true, Ordering::Relaxed);
         let unfinished = self
@@ -1071,14 +1083,12 @@ impl Engine {
                 edits.unfinished()
             })
             .unwrap_or_default();
-        if unfinished.is_empty() {
-            return;
-        }
         // Waiting for a field's lock also waits for what is already being sent.
         let sending =
             futures::future::join_all(unfinished.iter().map(|key| self.send_edits(app, key)));
         tauri::async_runtime::block_on(async {
-            if tokio::time::timeout(QUIT_TIMEOUT, sending).await.is_err() {
+            let finishing = futures::future::join(sending, self.creating.write());
+            if tokio::time::timeout(QUIT_TIMEOUT, finishing).await.is_err() {
                 eprintln!("Quit before every change was sent");
             }
         });
@@ -1278,11 +1288,15 @@ mod tests {
     #[test]
     fn looks_for_a_created_issue_in_the_issue_searches_of_its_tab() {
         const ALL: &str = "is:issue is:open user:o sort:updated-desc";
+        const MINE: &str = "is:issue is:open user:o author:@me sort:updated-desc";
+        /// Time left for the searches of each attempt.
+        const SEARCHING: Duration = Duration::from_secs(3);
         let mut config = Config::parse(
             "owners:
   - owner: o
     issues:
       - {name: All, allRepos: true, conditions: [all]}
+      - {name: Mine, allRepos: true, conditions: [author]}
     prs:
       - {name: Mine, allRepos: true, conditions: [author]}
   - owner: other
@@ -1292,19 +1306,33 @@ mod tests {
         )
         .unwrap();
         let searches = issue_searches(&config, "O");
-        assert_eq!(queries(&searches), [ALL]);
+        assert_eq!(queries(&searches), [ALL, MINE]);
 
         let cache = Cache::default();
-        assert!(!is_found(&cache, &searches, "new"));
+        let remaining = || searches_without(&cache, searches.clone(), "new");
+        assert_eq!(queries(&remaining()), [ALL, MINE]);
         put(&cache, ALL);
-        assert!(!is_found(&cache, &searches, "new"));
+        assert_eq!(queries(&remaining()), [ALL, MINE]);
         let found = crate::cache::tests::stored(1, vec![crate::cache::tests::item("new", "1")]);
-        cache.put(ALL, Arc::new(found), 0.0);
-        assert!(is_found(&cache, &searches, "new"));
+        let found = Arc::new(found);
+        cache.put(ALL, Arc::clone(&found), 0.0);
+        assert_eq!(
+            queries(&remaining()),
+            [MINE],
+            "the others are still looked in"
+        );
+        cache.put(MINE, found, 0.0);
+        assert!(remaining().is_empty());
 
         config.set_hidden("o", true).unwrap();
         assert!(issue_searches(&config, "o").is_empty());
-        assert!(FIND_CREATED_AFTER.iter().sum::<Duration>() < FIND_CREATED_TIMEOUT);
+        assert!(
+            FIND_CREATED_AFTER
+                .iter()
+                .map(|wait| *wait + SEARCHING)
+                .sum::<Duration>()
+                <= FIND_CREATED_TIMEOUT
+        );
     }
 
     #[test]
