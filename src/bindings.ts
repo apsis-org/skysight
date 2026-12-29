@@ -12,7 +12,7 @@ export const commands = {
 	getSection: (id: string, kind: ItemKind, view: string, options?: InvokeOptions) => typedError<SectionData_Serialize, AppError>(__TAURI_INVOKE("get_section", { id, kind, view }, options)),
 	/**  Refetches the given tab (or all tabs if omitted). Results are notified via `section-updated`. */
 	refresh: (id: string | null, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("refresh", { id }, options)),
-	/**  List of the owner's repositories (shown in the screen for choosing repositories to fetch). */
+	/**  List of the owner's repositories (shown where repositories to fetch, or the one to create an issue in, are chosen). */
 	listRepos: (owner: string, options?: InvokeOptions) => typedError<RepoInfo[], AppError>(__TAURI_INVOKE("list_repos", { owner }, options)),
 	/**  Body and comments of one issue / PR (shown in the detail panel). `id` is the row's `id` in the list (GraphQL node ID). */
 	getItemDetail: (id: string, options?: InvokeOptions) => typedError<ItemDetail_Serialize, AppError>(__TAURI_INVOKE("get_item_detail", { id }, options)),
@@ -55,6 +55,13 @@ export const commands = {
 	 *  so it is added back without its Status and other fields there.
 	 */
 	undoEdit: (change: number, options?: InvokeOptions) => typedError<boolean, AppError>(__TAURI_INVOKE("undo_edit", { change }, options)),
+	/**  Labels, people or projects that can be chosen for a new issue in a repository (`repository_id` is `RepoInfo::id`). */
+	getNewIssueChoices: (repositoryId: string, field: EditField, options?: InvokeOptions) => typedError<EditChoice_Serialize[], AppError>(__TAURI_INVOKE("get_new_issue_choices", { repositoryId, field }, options)),
+	/**
+	 *  Creates an issue. `owner` is the tab whose issue lists are then refetched until the issue shows up
+	 *  (notified via `section-updated`). If only adding it to projects failed, succeeds with `projectError` set.
+	 */
+	createIssue: (owner: string, issue: NewIssue_Deserialize, options?: InvokeOptions) => typedError<CreatedIssue_Serialize, AppError>(__TAURI_INVOKE("create_issue", { owner, issue }, options)),
 	/**  Auth status, last updated time, remaining rate limit, and error. */
 	getStatus: (options?: InvokeOptions) => typedError<Status_Serialize, AppError>(__TAURI_INVOKE("get_status", undefined, options)),
 	/**  Opens a URL in the default browser. Only github.com URLs are allowed. */
@@ -88,6 +95,10 @@ export type AppError =
 { kind: "sectionNotFound"; message: string } | 
 /**  A change to an issue / PR could not be read or saved. */
 { kind: "edit"; message: string } | 
+/**  GitHub refused to create an issue, or could not be reached. Nothing was created. */
+{ kind: "createIssue"; message: string } | 
+/**  Creating an issue was sent, but the reply doesn't tell whether it worked (connection lost, timeout, 5xx, unreadable). */
+{ kind: "maybeCreated"; message: string } | 
 /**  The token lacks the `project` scope, which changing projects needs (`read:project` is not enough). */
 { kind: "missingProjectScope" } | 
 /**  Tried to open a URL that is not allowed. */
@@ -138,6 +149,25 @@ export type Condition =
 "assignee" | 
 /**  Review requested from me (PRs only). */
 "reviewRequested";
+
+/**  An issue that was created. */
+export type CreatedIssue = CreatedIssue_Serialize | CreatedIssue_Deserialize;
+
+/**  An issue that was created. */
+export type CreatedIssue_Deserialize = {
+	number: number,
+	url: string,
+	/**  Why it could not be added to the projects, or to some of them. */
+	projectError?: AppError | null,
+};
+
+/**  An issue that was created. */
+export type CreatedIssue_Serialize = {
+	number: number,
+	url: string,
+	/**  Why it could not be added to the projects, or to some of them. */
+	projectError: AppError | null,
+};
 
 /**  Values added and removed. Only these are sent, so values the app doesn't know about are kept. */
 export type Delta = Delta_Serialize | Delta_Deserialize;
@@ -404,6 +434,33 @@ export type LinkedItem = {
 	repository: string,
 };
 
+/**  What was entered for a new issue. */
+export type NewIssue = NewIssue_Serialize | NewIssue_Deserialize;
+
+/**  What was entered for a new issue. */
+export type NewIssue_Deserialize = {
+	/**  GraphQL node ID of the repository. */
+	repositoryId: string,
+	title: string,
+	/**  Markdown. */
+	body: string,
+	labels: EditValue_Deserialize[],
+	assignees: EditValue_Deserialize[],
+	projects: EditValue_Deserialize[],
+};
+
+/**  What was entered for a new issue. */
+export type NewIssue_Serialize = {
+	/**  GraphQL node ID of the repository. */
+	repositoryId: string,
+	title: string,
+	/**  Markdown. */
+	body: string,
+	labels: EditValue_Serialize[],
+	assignees: EditValue_Serialize[],
+	projects: EditValue_Serialize[],
+};
+
 /**  A person (author or assignee). */
 export type Person = Person_Serialize | Person_Deserialize;
 
@@ -436,11 +493,17 @@ export type RateLimit = {
 	resetAt: string,
 };
 
-/**  An owner's repository (shown in the screen for choosing repositories to fetch). */
+/**  An owner's repository (shown where repositories to fetch, or the one to create an issue in, are chosen). */
 export type RepoInfo = {
+	/**  GraphQL node ID. */
+	id: string,
 	name: string,
 	isPrivate: boolean,
 	isArchived: boolean,
+	/**  Whether you can create issues in it. */
+	canCreateIssues: boolean,
+	/**  Whether you have the Triage role or higher, which setting labels and assignees needs. */
+	canTriage: boolean,
 };
 
 /**  One comment in an inline review thread. */

@@ -2,6 +2,7 @@ mod auth;
 mod cache;
 mod commands;
 mod config;
+mod create;
 mod edit;
 mod error;
 mod github;
@@ -37,6 +38,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::get_edit_choices,
             commands::edit_item,
             commands::undo_edit,
+            commands::get_new_issue_choices,
+            commands::create_issue,
             commands::get_status,
             commands::open_url,
             commands::restart_app,

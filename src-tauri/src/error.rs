@@ -26,6 +26,12 @@ pub enum AppError {
     /// A change to an issue / PR could not be read or saved.
     #[error("Cannot change the item: {0}")]
     Edit(String),
+    /// GitHub refused to create an issue, or could not be reached. Nothing was created.
+    #[error("Cannot create the issue: {0}")]
+    CreateIssue(String),
+    /// Creating an issue was sent, but the reply doesn't tell whether it worked (connection lost, timeout, 5xx, unreadable).
+    #[error("The issue may have been created: {0}")]
+    MaybeCreated(String),
     /// The token lacks the `project` scope, which changing projects needs (`read:project` is not enough).
     #[error("The token lacks the project scope")]
     MissingProjectScope,

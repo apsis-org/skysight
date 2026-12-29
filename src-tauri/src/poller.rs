@@ -14,9 +14,10 @@ use tauri::AppHandle;
 use tauri_specta::Event;
 use tokio::sync::Notify;
 
-use crate::auth::TokenStore;
+use crate::auth::{self, TokenStore};
 use crate::cache::{Cache, SectionId, StoredSearch};
 use crate::config::{self, Config, OwnerConfig, QuerySpec, Selection, View};
+use crate::create::{self, CreatedIssue, NewIssue};
 use crate::edit::{self, Delta, EditChoice, EditField, EditKey, EditTarget, Outgoing};
 use crate::error::AppError;
 use crate::github::{self, Item, ItemDetail, ItemKind, RateLimit, RepoInfo, SearchOutcome, Viewer};
@@ -39,6 +40,17 @@ const CONCURRENCY: usize = 4;
 const HOLD: Duration = Duration::from_secs(11);
 /// How long quitting waits for changes to be sent.
 const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Waits between looking for an issue just created. GitHub's search finds it only after a while.
+const FIND_CREATED_AFTER: [Duration; 5] = [
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(15),
+    Duration::from_secs(25),
+];
+/// Stops looking for an issue just created after this, including the time the searches take.
+const FIND_CREATED_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Results of a tab's searches changed. The frontend refetches the view it shows with `get_section`.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
@@ -176,6 +188,22 @@ fn active_searches(config: &Config) -> Vec<Search> {
         .filter(|o| !config.is_hidden(&o.owner))
         .flat_map(owner_searches)
         .collect()
+}
+
+/// Searches for issues in the owner's tab. Empty if the tab is hidden or has no issue views.
+fn issue_searches(config: &Config, owner: &str) -> Vec<Search> {
+    active_searches(config)
+        .into_iter()
+        .filter(|s| s.kind == ItemKind::Issues && s.owner.eq_ignore_ascii_case(owner))
+        .collect()
+}
+
+/// Whether any of the searches has found the item.
+fn is_found(cache: &Cache, searches: &[Search], item_id: &str) -> bool {
+    searches
+        .iter()
+        .filter_map(|s| cache.get_fetched(&s.query)?.result.clone())
+        .any(|result| result.items.iter().any(|item| item.id == item_id))
 }
 
 /// Searches that have no result yet (what to fetch after the views were changed).
@@ -494,26 +522,18 @@ impl Engine {
             .map_err(|e| AppError::Unexpected(e.to_string()))?
     }
 
-    /// Calls GitHub. If the API returns 401 or the token lacks the `project` scope, refetches the token and retries once.
-    /// If the scope is still missing, the token is discarded so that the next call uses one refreshed in the meantime.
+    /// Calls GitHub, getting a new token and retrying once if needed (see `auth::with_token`).
     async fn with_token<T, F, Fut>(&self, gh_path: Option<String>, call: F) -> Result<T, AppError>
     where
         F: Fn(String) -> Fut,
         Fut: Future<Output = Result<T, AppError>>,
     {
-        let token = self.token(gh_path.clone()).await?;
-        match call(token).await {
-            Err(AppError::NotLoggedIn(_) | AppError::MissingProjectScope) => {
-                self.tokens.invalidate()?;
-                let token = self.token(gh_path).await?;
-                let result = call(token).await;
-                if matches!(result, Err(AppError::MissingProjectScope)) {
-                    self.tokens.invalidate()?;
-                }
-                result
-            }
-            result => result,
-        }
+        auth::with_token(
+            || self.token(gh_path.clone()),
+            || self.tokens.invalidate(),
+            call,
+        )
+        .await
     }
 
     /// Runs a search, fetching all of its pages.
@@ -834,6 +854,68 @@ impl Engine {
             .read_config(|state| active_searches(&state.config))
             .unwrap_or_default();
         self.fetch_searches(app, searches, started).await;
+    }
+
+    // ---- Creating issues ----
+
+    /// What can be chosen for a field of a new issue in a repository.
+    pub async fn new_issue_choices(
+        &self,
+        repository_id: &str,
+        field: EditField,
+    ) -> Result<Vec<EditChoice>, AppError> {
+        let gh_path = self.gh_path()?;
+        let client = &self.client;
+        let mut choices = self
+            .with_token(gh_path, |token| async move {
+                edit::fetch_new_issue_choices(client, &token, repository_id, field).await
+            })
+            .await?;
+        edit::sort_choices(&mut choices);
+        Ok(choices)
+    }
+
+    /// Creates an issue, then refetches the issue lists of `owner`'s tab in the background until it shows up there.
+    pub async fn create_issue(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        owner: String,
+        issue: &NewIssue,
+    ) -> Result<CreatedIssue, AppError> {
+        let gh_path = self.gh_path()?;
+        let client = &self.client;
+        let (id, created) = create::create(
+            issue,
+            || self.token(gh_path.clone()),
+            || self.tokens.invalidate(),
+            |token, body| async move { github::try_send(client, &token, &body).await },
+        )
+        .await?;
+        let engine = Arc::clone(self);
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let finding = engine.find_created(&app, &owner, &id);
+            // The issue may match no view, so not finding it is fine.
+            let _ = tokio::time::timeout(FIND_CREATED_TIMEOUT, finding).await;
+        });
+        Ok(created)
+    }
+
+    async fn find_created(&self, app: &AppHandle, owner: &str, id: &str) {
+        for wait in FIND_CREATED_AFTER {
+            tokio::time::sleep(wait).await;
+            let searches = self
+                .read_config(|state| issue_searches(&state.config, owner))
+                .unwrap_or_default();
+            // It may have been found by a refresh in the meantime.
+            if searches.is_empty() || is_found(&self.cache, &searches, id) {
+                return;
+            }
+            self.fetch_searches(app, searches.clone(), now()).await;
+            if is_found(&self.cache, &searches, id) {
+                return;
+            }
+        }
     }
 
     // ---- Changing items ----
@@ -1191,6 +1273,38 @@ mod tests {
 "
         ));
         assert_eq!(active_searches(&after), active_searches(&before));
+    }
+
+    #[test]
+    fn looks_for_a_created_issue_in_the_issue_searches_of_its_tab() {
+        const ALL: &str = "is:issue is:open user:o sort:updated-desc";
+        let mut config = Config::parse(
+            "owners:
+  - owner: o
+    issues:
+      - {name: All, allRepos: true, conditions: [all]}
+    prs:
+      - {name: Mine, allRepos: true, conditions: [author]}
+  - owner: other
+    issues:
+      - {name: All, allRepos: true, conditions: [all]}
+",
+        )
+        .unwrap();
+        let searches = issue_searches(&config, "O");
+        assert_eq!(queries(&searches), [ALL]);
+
+        let cache = Cache::default();
+        assert!(!is_found(&cache, &searches, "new"));
+        put(&cache, ALL);
+        assert!(!is_found(&cache, &searches, "new"));
+        let found = crate::cache::tests::stored(1, vec![crate::cache::tests::item("new", "1")]);
+        cache.put(ALL, Arc::new(found), 0.0);
+        assert!(is_found(&cache, &searches, "new"));
+
+        config.set_hidden("o", true).unwrap();
+        assert!(issue_searches(&config, "o").is_empty());
+        assert!(FIND_CREATED_AFTER.iter().sum::<Duration>() < FIND_CREATED_TIMEOUT);
     }
 
     #[test]

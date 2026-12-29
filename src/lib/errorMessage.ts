@@ -17,6 +17,10 @@ export function errorMessage(error: AppError): string {
       return `Nothing is set up for ${error.message}. The config file may have changed.`;
     case "edit":
       return error.message;
+    case "createIssue":
+      return `Could not create the issue: ${error.message}`;
+    case "maybeCreated":
+      return `The issue may have been created already. Check GitHub before you try again. (${error.message})`;
     case "missingProjectScope":
       return "Changing projects needs an extra permission. Run gh auth refresh -s project in a terminal, then try again.";
     case "urlNotAllowed":

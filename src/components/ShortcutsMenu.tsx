@@ -22,6 +22,7 @@ const GROUPS: readonly { title: string; items: readonly { keys: string[]; label:
       { keys: ["↓", "↑"], label: "Next / previous row" },
       { keys: ["Enter"], label: "Show details (again: open in GitHub)" },
       { keys: ["o"], label: "Open in GitHub" },
+      { keys: ["n"], label: "New issue (Issues only)" },
       { keys: ["→"], label: "Go to details (details open)" },
       { keys: ["Esc"], label: "Close details" },
       { keys: ["←"], label: "Go to sidebar (details closed)" },

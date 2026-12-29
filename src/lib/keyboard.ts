@@ -8,6 +8,7 @@ export type KeyAction =
   | { kind: "focusSidebar" }
   | { kind: "stepSection"; delta: 1 | -1 }
   | { kind: "refresh" }
+  | { kind: "newIssue" }
   | { kind: "search" }
   | { kind: "clearSearch" }
   | { kind: "searchNumber"; digit: string };
@@ -47,6 +48,8 @@ export function keyToAction(input: KeyInput): KeyAction | null {
       return { kind: "setItemKind", itemKind: "prs" };
     case "r":
       return { kind: "refresh" };
+    case "n":
+      return { kind: "newIssue" };
     case "/":
       return { kind: "search" };
     case "c":

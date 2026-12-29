@@ -21,11 +21,12 @@ import {
 } from "./bindings";
 import { type CellEdit, CellEditor } from "./components/CellEditor";
 import { ColumnMenu } from "./components/ColumnMenu";
-import { ChevronIcon, RefreshIcon } from "./components/Icons";
+import { ChevronIcon, PlusIcon, RefreshIcon } from "./components/Icons";
 import { ColumnFilter } from "./components/ColumnFilter";
 import { DetailPanel } from "./components/DetailPanel";
 import { ItemRow, hasStatus } from "./components/ItemRow";
 import { ListHeader } from "./components/ListHeader";
+import { NewIssueDialog } from "./components/NewIssueDialog";
 import { type PickerTarget, RepoPicker } from "./components/RepoPicker";
 import { RepoSidebar } from "./components/RepoSidebar";
 import { SectionTabs } from "./components/SectionTabs";
@@ -222,6 +223,7 @@ function SectionPane({
   onSelectView,
   onEditView,
   onAddView,
+  onNewIssue,
   onRefresh,
   onError,
 }: {
@@ -245,6 +247,8 @@ function SectionPane({
   onSelectView: (name: string) => void;
   onEditView: () => void;
   onAddView: () => void;
+  /** Opens the dialog for creating an issue, starting with this repository (`owner/name`; `null` if not narrowed to one). */
+  onNewIssue: (repository: string | null) => void;
   onRefresh: () => void;
   onError: (error: AppError) => void;
 }) {
@@ -676,6 +680,8 @@ function SectionPane({
     }
   }, [editingId, selectedId, selectedIndex, visibleItems]);
 
+  const newIssue = () => onNewIssue(activeFilter.kind === "repo" ? activeFilter.fullName : null);
+
   useKeyboard((action) => {
     switch (action.kind) {
       case "move": {
@@ -724,6 +730,9 @@ function SectionPane({
         break;
       case "refresh":
         onRefresh();
+        break;
+      case "newIssue":
+        if (kind === "issues") newIssue();
         break;
       case "search":
         if (search === null) setSearch("");
@@ -790,6 +799,17 @@ function SectionPane({
           />
         )}
         <span className="spacer" />
+        {kind === "issues" && (
+          <button
+            type="button"
+            className="toolbar-button new-issue-button"
+            title="New issue (n)"
+            onClick={newIssue}
+          >
+            <PlusIcon />
+            New issue
+          </button>
+        )}
         <ColumnMenu
           hidden={columnSettings.hidden}
           wrapped={columnSettings.wrapped}
@@ -1195,6 +1215,10 @@ export default function App() {
   const refocusViewRef = useRef(false);
   /** The cell being edited, and the list it is in. Kept here so the editor stays open whatever happens to the row. */
   const [cellEdit, setCellEdit] = useState<CellEdit | null>(null);
+  /** The tab an issue is being created in, and the repository (`owner/name`) it was opened with. */
+  const [newIssue, setNewIssue] = useState<{ owner: string; repository: string | null } | null>(
+    null,
+  );
   const active = sky.activeSection;
   const activeView = sky.activeView;
 
@@ -1206,7 +1230,7 @@ export default function App() {
     });
   };
 
-  const openEditorUrl = async (url: string) => {
+  const openUrl = async (url: string) => {
     const result = await commands.openUrl(url);
     if (result.status === "error") sky.setError(result.error);
   };
@@ -1271,7 +1295,7 @@ export default function App() {
         <SetupPane
           key={active.id}
           section={active}
-          keyboardEnabled={!pickerOpen}
+          keyboardEnabled={!pickerOpen && !newIssue}
           onStepSection={sky.stepSection}
           onChoose={() => setPicker({ owner: active.id, target: { mode: "setup" } })}
           onHide={() => void sky.setHidden(active.id, true)}
@@ -1280,7 +1304,7 @@ export default function App() {
       {active && isConfigured(active) && !activeView && (
         <NoViewsPane
           kind={sky.kind}
-          keyboardEnabled={!pickerOpen}
+          keyboardEnabled={!pickerOpen && !newIssue}
           onKindChange={sky.setKind}
           onStepSection={sky.stepSection}
           onAddView={() => editView(null)}
@@ -1297,7 +1321,7 @@ export default function App() {
           kind={sky.kind}
           now={now}
           refreshing={sky.refreshing}
-          keyboardEnabled={!pickerOpen && !cellEdit}
+          keyboardEnabled={!pickerOpen && !newIssue && !cellEdit}
           editing={cellEdit}
           onEditCell={setCellEdit}
           onKindChange={sky.setKind}
@@ -1305,6 +1329,7 @@ export default function App() {
           onSelectView={sky.selectView}
           onEditView={() => editView(activeView.view)}
           onAddView={() => editView(null)}
+          onNewIssue={(repository) => setNewIssue({ owner: active.id, repository })}
           onRefresh={() => void sky.refresh()}
           onError={sky.setError}
         />
@@ -1329,6 +1354,16 @@ export default function App() {
         />
       )}
 
+      {newIssue && (
+        <NewIssueDialog
+          owner={newIssue.owner}
+          repository={newIssue.repository}
+          onCreate={(reference, issue) => sky.createIssue(newIssue.owner, reference, issue)}
+          onClose={() => setNewIssue(null)}
+          onOpenUrl={(url) => void openUrl(url)}
+        />
+      )}
+
       {cellEdit && (
         <CellEditor
           key={`${cellEdit.item.id}:${cellEdit.field}`}
@@ -1340,13 +1375,14 @@ export default function App() {
             const { owner, kind, item, field } = cellEdit;
             void sky.editItem(owner, kind, item, field, delta);
           }}
-          onOpenUrl={(url) => void openEditorUrl(url)}
+          onOpenUrl={(url) => void openUrl(url)}
         />
       )}
 
       <UndoToast
         notice={sky.undoNotice}
         onUndo={(change) => void sky.undoEdit(change)}
+        onOpenUrl={(url) => void openUrl(url)}
         onDismiss={sky.dismissUndo}
       />
 

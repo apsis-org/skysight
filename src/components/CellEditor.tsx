@@ -12,9 +12,8 @@ import {
 import { useLatest } from "../hooks/useLatest";
 import { FIELD_NOUN, diffChoices, searchChoices } from "../lib/cellEdit";
 import { errorMessage } from "../lib/errorMessage";
-import { Avatar } from "./Avatar";
+import { CHOICE_TEXT, ChoiceName, MAX_SHOWN } from "./ChoiceName";
 import { ExternalIcon } from "./Icons";
-import { LabelChip } from "./LabelList";
 
 /** Popover width (px). */
 const POPOVER_WIDTH = 280;
@@ -26,26 +25,6 @@ const MIN_ROOM_BELOW = 260;
 const EDGE = 8;
 /** Gap between the cell and the popover (px). */
 const GAP = 4;
-/** Choices shown at once. Organizations can have thousands of people; typing narrows them down. */
-const MAX_SHOWN = 200;
-
-const TEXT: Record<EditField, { find: string; none: string; noMatch: string }> = {
-  labels: {
-    find: "Find a label",
-    none: "This repository has no labels.",
-    noMatch: "No matching labels.",
-  },
-  assignees: {
-    find: "Find a person",
-    none: "Nobody can be assigned.",
-    noMatch: "No matching people.",
-  },
-  project: {
-    find: "Find a project",
-    none: "There are no open projects you can change.",
-    noMatch: "No matching projects.",
-  },
-};
 
 /** The cell being changed. */
 export type CellEdit = {
@@ -92,7 +71,7 @@ export function CellEditor({
   onOpenUrl: (url: string) => void;
 }) {
   const { item, field, anchor } = edit;
-  const text = TEXT[field];
+  const text = CHOICE_TEXT[field];
   const [position] = useState(() => place(anchor));
   const [choices, setChoices] = useState<readonly EditChoice[] | null>(null);
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
@@ -226,16 +205,7 @@ export function CellEditor({
                 disabled={locked !== null}
                 onChange={() => toggle(value.id)}
               />
-              {field === "labels" ? (
-                <LabelChip label={{ name: value.name, color: value.color ?? "ededed" }} />
-              ) : field === "assignees" ? (
-                <span className="column-filter-person">
-                  <Avatar login={value.name} url={value.avatarUrl} title="" />
-                  <span className="column-filter-name">{value.name}</span>
-                </span>
-              ) : (
-                <span className="column-filter-name">{value.name}</span>
-              )}
+              <ChoiceName field={field} value={value} />
               {locked !== null && <span className="column-filter-count">{locked}</span>}
             </label>
             {value.url !== null && openLink(value.name, value.url)}
