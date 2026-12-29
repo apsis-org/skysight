@@ -23,6 +23,7 @@ import { errorMessage } from "../lib/errorMessage";
 import { sanitizeHtml } from "../lib/html";
 import { linkedTone, stateLabel } from "../lib/linked";
 import { isInWantedState, withStatus } from "../lib/prActions";
+import { addPostedComment, getPostedComments, settlePostedComments } from "../lib/postedComments";
 import { getPrWork, subscribePrWork, updatePrWork } from "../lib/prWork";
 import { relativeAgo } from "../lib/relativeTime";
 import { Avatar } from "./Avatar";
@@ -51,6 +52,7 @@ const cache = new Map<string, { updatedAt: string | null; detail: ItemDetail }>(
 function remember(id: string, updatedAt: string, detail: ItemDetail) {
   cache.delete(id);
   cache.set(id, { updatedAt, detail });
+  settlePostedComments(id, detail.comments);
   if (cache.size > CACHE_LIMIT) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);
@@ -295,7 +297,9 @@ export function DetailPanel({
     if (action.kind !== "comment") onChangeState();
     const result = await commands.runPrAction(owner, id, action);
     if (result.status === "ok") {
-      if (result.data) rememberPrStatus(id, result.data);
+      const { status: changed, comment } = result.data;
+      if (changed) rememberPrStatus(id, changed);
+      if (comment) addPostedComment(id, comment);
       expireDetail(id);
       updatePrWork(id, { sending: null, ...(action.kind === "comment" && { draft: "" }) });
     } else {
@@ -336,8 +340,9 @@ export function DetailPanel({
   // Draft is shown in the header's state pill, so the info section shows only the review state.
   const status = statusChips(item).filter((chip) => chip.key !== "draft");
   const checks = checksChips(item);
-  const comments: readonly Comment[] = detail?.comments ?? [];
-  const commentCount = detail?.commentCount ?? item.commentCount;
+  const posted = getPostedComments(item.id);
+  const comments: readonly Comment[] = [...(detail?.comments ?? []), ...posted];
+  const commentCount = (detail?.commentCount ?? item.commentCount) + posted.length;
   const reviewCount = detail?.reviewCount ?? 0;
   const omitted = detail?.omittedCount ?? 0;
   const omittedKind = item.isPullRequest
@@ -505,15 +510,17 @@ export function DetailPanel({
               </p>
             )}
             {!detail && !error && <PostSkeleton />}
-            {detail && (
+            {(detail || posted.length > 0) && (
               <div className="detail-thread-list">
-                <Post
-                  author={item.author}
-                  createdAt={item.createdAt}
-                  html={detail.bodyHtml}
-                  now={now}
-                  isDescription
-                />
+                {detail && (
+                  <Post
+                    author={item.author}
+                    createdAt={item.createdAt}
+                    html={detail.bodyHtml}
+                    now={now}
+                    isDescription
+                  />
+                )}
                 {omitted > 0 && (
                   <p className="detail-older">
                     {omitted} earlier {omittedKind} not shown. <a href={item.url}>Open in GitHub</a>

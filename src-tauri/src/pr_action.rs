@@ -8,7 +8,8 @@ use specta::Type;
 use crate::auth;
 use crate::error::AppError;
 use crate::github::{
-    self, GraphQlError, MergeMethod, PR_STATUS_FIELDS, PrStatus, PrStatusNode, Reply, SendError,
+    self, COMMENT_FIELDS, Comment, CommentNode, GraphQlError, MergeMethod, PR_STATUS_FIELDS,
+    PrStatus, PrStatusNode, Reply, SendError,
 };
 
 /// What to do with a PR.
@@ -30,6 +31,16 @@ pub enum PrAction {
     },
     Close,
     Reopen,
+}
+
+/// What GitHub returned for an action that was done.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PrActionResult {
+    /// The PR afterwards. `None` if it could not be read.
+    pub status: Option<PrStatus>,
+    /// The comment that was posted. `None` for other actions, or if it could not be read.
+    pub comment: Option<Comment>,
 }
 
 /// Waits before each time the PR is read again, when the reply doesn't tell whether its state changed.
@@ -75,23 +86,34 @@ impl PrAction {
                 serde_json::json!({ "pullRequestId": id }),
             ),
         };
+        let comment = match self {
+            PrAction::Comment { .. } => {
+                format!("comment: commentEdge {{ node {{ {COMMENT_FIELDS} }} }}")
+            }
+            _ => String::new(),
+        };
         serde_json::json!({
             "query": format!(
                 "mutation ($input: {input_type}!) {{ done: {mutation}(input: $input) {{ \
-                 pr: {pr} {{ ... on PullRequest {{ {PR_STATUS_FIELDS} }} }} }} }}"
+                 pr: {pr} {{ ... on PullRequest {{ {PR_STATUS_FIELDS} }} }} {comment} }} }}"
             ),
             "variables": { "input": input },
         })
     }
 }
 
-/// Reads the reply to an action. `Ok(None)` if it was done but the PR's status can't be read. Errors tell whether GitHub
-/// refused it (`PrAction`), or it may have been done anyway (`PrOutcomeUnknown`).
-fn parse_done(body: &str) -> Result<Option<PrStatus>, AppError> {
+/// Reads the reply to an action. Errors tell whether GitHub refused it (`PrAction`), or it may have been done anyway
+/// (`PrOutcomeUnknown`).
+fn parse_done(body: &str) -> Result<PrActionResult, AppError> {
+    /// Its fields are read separately, so that failing to read them isn't taken for a failed action.
     #[derive(Deserialize)]
     struct Done {
-        /// Read separately, so that failing to read it isn't taken for a failed action.
         pr: Option<serde_json::Value>,
+        comment: Option<serde_json::Value>,
+    }
+    #[derive(Deserialize)]
+    struct CommentEdge {
+        node: Option<CommentNode>,
     }
     #[derive(Deserialize)]
     struct Data {
@@ -107,10 +129,16 @@ fn parse_done(body: &str) -> Result<Option<PrStatus>, AppError> {
         .map_err(|e| AppError::PrOutcomeUnknown(format!("Cannot read the response: {e}")))?;
     // Checked before the errors, which may be only about reading the PR afterwards.
     if let Some(done) = response.data.and_then(|data| data.done) {
-        return Ok(done
-            .pr
-            .and_then(|pr| serde_json::from_value::<PrStatusNode>(pr).ok())
-            .map(PrStatus::from));
+        return Ok(PrActionResult {
+            status: done
+                .pr
+                .and_then(|pr| serde_json::from_value::<PrStatusNode>(pr).ok())
+                .map(PrStatus::from),
+            comment: done
+                .comment
+                .and_then(|edge| serde_json::from_value::<CommentEdge>(edge).ok()?.node)
+                .map(Comment::from),
+        });
     }
     Err(match response.errors.into_iter().next() {
         // Refusals have a type (e.g. `UNPROCESSABLE`). Failures inside GitHub, such as timeouts, don't.
@@ -137,7 +165,7 @@ fn action_error(error: SendError) -> AppError {
     }
 }
 
-/// Runs an action on the PR `id` (GraphQL node ID) and returns its status afterwards (`None` if it could not be read).
+/// Runs an action on the PR `id` (GraphQL node ID) and returns what it changed.
 /// The action is sent only once. If the reply doesn't tell whether it was done, the PR's state decides; a comment doesn't
 /// change the state, so that is reported as `MaybeCommented`. `PrUnchanged` if the state still hasn't changed.
 pub async fn run<G, GFut, S, SFut, W, WFut>(
@@ -147,7 +175,7 @@ pub async fn run<G, GFut, S, SFut, W, WFut>(
     invalidate_token: impl Fn() -> Result<(), AppError>,
     send: S,
     wait: W,
-) -> Result<Option<PrStatus>, AppError>
+) -> Result<PrActionResult, AppError>
 where
     G: Fn() -> GFut,
     GFut: Future<Output = Result<String, AppError>>,
@@ -170,7 +198,7 @@ where
         });
     };
     let reason = match done {
-        Ok(Some(status)) if status.state == wanted => return Ok(Some(status)),
+        Ok(done) if done.status.as_ref().is_some_and(|s| s.state == wanted) => return Ok(done),
         Ok(_) => "The response doesn't show the change".to_string(),
         Err(AppError::PrOutcomeUnknown(message)) => message,
         Err(error) => return Err(error),
@@ -185,7 +213,12 @@ where
         })
         .await;
         match read {
-            Ok(status) if status.state == wanted => return Ok(Some(status)),
+            Ok(status) if status.state == wanted => {
+                return Ok(PrActionResult {
+                    status: Some(status),
+                    comment: None,
+                });
+            }
             Ok(status) => state = Some(status.state.to_lowercase()),
             // Don't rely on what was read earlier.
             Err(_) => state = None,
@@ -241,7 +274,7 @@ mod tests {
     }
 
     struct Run {
-        result: Result<Option<PrStatus>, AppError>,
+        result: Result<PrActionResult, AppError>,
         /// Token and body of each request.
         sent: Vec<(String, serde_json::Value)>,
     }
@@ -259,7 +292,8 @@ mod tests {
         }
 
         fn state(&self) -> &str {
-            &self.result.as_ref().unwrap().as_ref().unwrap().state
+            let done = self.result.as_ref().unwrap();
+            &done.status.as_ref().unwrap().state
         }
     }
 
@@ -380,7 +414,39 @@ mod tests {
     fn a_posted_comment_succeeds_even_if_the_pr_cannot_be_read() {
         let body =
             r#"{"data":{"done":{"pr":null}},"errors":[{"type":"FORBIDDEN","message":"No"}]}"#;
-        assert_eq!(run_with(&comment(), vec![reply(body)]).result, Ok(None));
+        assert_eq!(
+            run_with(&comment(), vec![reply(body)]).result,
+            Ok(PrActionResult::default())
+        );
+    }
+
+    #[test]
+    fn returns_the_posted_comment() {
+        let node = json!({
+            "author": { "login": "me", "avatarUrl": "https://a/me" },
+            "bodyHTML": "<p>Hi</p>", "createdAt": "2026-12-02T00:00:00Z", "url": "c1",
+        });
+        let post = |edge: serde_json::Value| {
+            let done = json!({ "pr": pr_node(json!({})), "comment": edge });
+            run_with(
+                &comment(),
+                vec![reply(json!({ "data": { "done": done } }).to_string())],
+            )
+        };
+        let run = post(json!({ "node": node }));
+        let query = run.sent[0].1["query"].as_str().unwrap();
+        assert!(query.contains("commentEdge"), "{query}");
+        let posted = run.result.unwrap().comment.unwrap();
+        assert_eq!(
+            (posted.body_html.as_str(), posted.url.as_str()),
+            ("<p>Hi</p>", "c1")
+        );
+
+        // Posted all the same, even if it can't be read.
+        for unreadable in [json!(null), json!({ "node": null }), json!({ "node": {} })] {
+            let done = post(unreadable).result.unwrap();
+            assert!(done.status.is_some() && done.comment.is_none());
+        }
     }
 
     #[test]

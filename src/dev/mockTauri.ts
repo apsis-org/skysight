@@ -27,6 +27,7 @@ import type {
   LinkedItem,
   NewIssue_Serialize as NewIssue,
   PrAction,
+  PrActionResult_Serialize as PrActionResult,
   PrStatus_Serialize as PrStatus,
   Project,
   RepoInfo,
@@ -762,8 +763,9 @@ function prStatus(id: string): PrStatus {
   };
 }
 
-async function runPrAction(owner: string, id: string, action: PrAction): Promise<PrStatus> {
+async function runPrAction(owner: string, id: string, action: PrAction): Promise<PrActionResult> {
   await new Promise((resolve) => setTimeout(resolve, 600));
+  let comment: Comment | null = null;
   if (action.kind === "comment") {
     if (action.body === UNKNOWN_OUTCOME_COMMENT) {
       return fail({ kind: "maybeCommented", message: "operation timed out" });
@@ -771,7 +773,7 @@ async function runPrAction(owner: string, id: string, action: PrAction): Promise
     const paragraph = document.createElement("p");
     paragraph.textContent = action.body;
     const comments = posted.get(id) ?? [];
-    const comment: Comment = {
+    comment = {
       author: person(VIEWER),
       bodyHtml: paragraph.outerHTML,
       createdAt: ago(0),
@@ -802,7 +804,7 @@ async function runPrAction(owner: string, id: string, action: PrAction): Promise
     PRS[owner] = latest.state === "OPEN" ? [...others, latest] : others;
     void emit("section-updated", { sectionId: owner, kind: "prs" });
   }, 3000);
-  return prStatus(id);
+  return { status: prStatus(id), comment };
 }
 
 /** Changes that can be undone. The index is the change's ID. */

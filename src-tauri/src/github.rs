@@ -1098,9 +1098,12 @@ struct CommentConnection {
     nodes: Vec<Option<CommentNode>>,
 }
 
+/// Fields of an `IssueComment` to read as `CommentNode`.
+pub const COMMENT_FIELDS: &str = "author { login avatarUrl(size: 40) } bodyHTML createdAt url";
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct CommentNode {
+pub struct CommentNode {
     author: Option<Author>,
     #[serde(rename = "bodyHTML")]
     body_html: String,

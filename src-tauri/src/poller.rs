@@ -23,7 +23,7 @@ use crate::error::AppError;
 use crate::github::{
     self, Item, ItemDetail, ItemKind, PrStatus, RateLimit, RepoInfo, SearchOutcome, Viewer,
 };
-use crate::pr_action::{self, PrAction};
+use crate::pr_action::{self, PrAction, PrActionResult};
 use crate::view::{self, FilterChoices, ViewResult};
 
 /// How often to check whether a refresh is needed. Waking from sleep is also noticed at this interval.
@@ -243,6 +243,16 @@ impl Awaited {
         }
     }
 
+    /// What to wait for when this replaces a wait for an earlier change to the same item. A comment doesn't change whether
+    /// a list has the PR, so the lists still have to catch up with it being merged, closed or reopened just before.
+    fn replacing(self, earlier: &Awaited) -> Self {
+        match (self, earlier) {
+            (Awaited::UpdatedSince(_), Awaited::Gone) => Awaited::Gone,
+            (Awaited::UpdatedSince(time), Awaited::PresentSince(_)) => Awaited::PresentSince(time),
+            (awaited, _) => awaited,
+        }
+    }
+
     fn is_shown(&self, item: Option<&Item>) -> bool {
         match self {
             Awaited::Present => item.is_some(),
@@ -270,19 +280,27 @@ fn searches_awaiting(
 /// Which change of each item is being waited for, so that a later change to the same item replaces it.
 #[derive(Default)]
 struct Refetches {
-    latest: HashMap<String, u64>,
+    latest: HashMap<String, (u64, Awaited)>,
     last: u64,
 }
 
 impl Refetches {
-    fn start(&mut self, item_id: &str) -> u64 {
+    /// Returns the refetch's number and what it has to wait for, considering the one it replaces.
+    fn start(&mut self, item_id: &str, awaited: Awaited) -> (u64, Awaited) {
+        let awaited = match self.latest.get(item_id) {
+            Some((_, earlier)) => awaited.replacing(earlier),
+            None => awaited,
+        };
         self.last += 1;
-        self.latest.insert(item_id.to_string(), self.last);
-        self.last
+        self.latest
+            .insert(item_id.to_string(), (self.last, awaited.clone()));
+        (self.last, awaited)
     }
 
     fn is_latest(&self, item_id: &str, refetch: u64) -> bool {
-        self.latest.get(item_id) == Some(&refetch)
+        self.latest
+            .get(item_id)
+            .is_some_and(|(latest, _)| *latest == refetch)
     }
 
     fn finish(&mut self, item_id: &str, refetch: u64) {
@@ -999,7 +1017,11 @@ impl Engine {
         item_id: String,
         awaited: Awaited,
     ) {
-        let Ok(refetch) = self.refetches.lock().map(|mut r| r.start(&item_id)) else {
+        let started = self
+            .refetches
+            .lock()
+            .map(|mut r| r.start(&item_id, awaited));
+        let Ok((refetch, awaited)) = started else {
             return;
         };
         let engine = Arc::clone(self);
@@ -1064,7 +1086,7 @@ impl Engine {
         owner: SectionId,
         id: String,
         action: &PrAction,
-    ) -> Result<Option<PrStatus>, AppError> {
+    ) -> Result<PrActionResult, AppError> {
         let (gh_path, searches) = self.read_config(|state| {
             (
                 state.config.gh_path.clone(),
@@ -1546,15 +1568,45 @@ mod tests {
     #[test]
     fn a_later_change_replaces_the_refetch_of_the_same_item() {
         let mut refetches = Refetches::default();
-        let first = refetches.start("a");
-        let other = refetches.start("b");
-        let second = refetches.start("a");
+        let (first, _) = refetches.start("a", Awaited::Present);
+        let (other, _) = refetches.start("b", Awaited::Present);
+        let (second, _) = refetches.start("a", Awaited::Present);
         assert!(!refetches.is_latest("a", first));
         assert!(refetches.is_latest("a", second) && refetches.is_latest("b", other));
         refetches.finish("a", first);
         assert!(refetches.is_latest("a", second), "still going");
         refetches.finish("a", second);
         assert!(!refetches.is_latest("a", second));
+    }
+
+    #[test]
+    fn a_comment_keeps_waiting_for_the_change_before_it() {
+        let comment = PrAction::Comment { body: "Hi".into() };
+        let merge = PrAction::Merge {
+            method: github::MergeMethod::Squash,
+            head_oid: "abc".into(),
+        };
+        let mut refetches = Refetches::default();
+        let mut start = |action: &PrAction, before: &str| {
+            let awaited = Awaited::after(action, before.into());
+            refetches.start("pr", awaited).1
+        };
+        // The search may already show the comment, but still have the closed PR.
+        assert_eq!(start(&PrAction::Close, "1"), Awaited::Gone);
+        assert_eq!(start(&comment, "1"), Awaited::Gone);
+        assert_eq!(start(&comment, "2"), Awaited::Gone, "however many");
+        // Not being listed doesn't mean that the comment is shown.
+        let since = |time: &str| Awaited::PresentSince(time.into());
+        assert_eq!(start(&PrAction::Reopen, "2"), since("2"));
+        assert_eq!(start(&comment, "3"), since("3"));
+        assert_eq!(start(&merge, "3"), Awaited::Gone);
+
+        // Nothing to keep waiting for once the lists have caught up.
+        let mut refetches = Refetches::default();
+        let (closed, _) = refetches.start("pr", Awaited::Gone);
+        refetches.finish("pr", closed);
+        let updated = Awaited::after(&comment, "3".into());
+        assert_eq!(refetches.start("pr", updated.clone()).1, updated);
     }
 
     #[test]

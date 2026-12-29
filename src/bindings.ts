@@ -20,9 +20,9 @@ export const commands = {
 	getPrStatus: (id: string, options?: InvokeOptions) => typedError<PrStatus_Serialize, AppError>(__TAURI_INVOKE("get_pr_status", { id }, options)),
 	/**
 	 *  Comments on, merges, closes or reopens a PR. `owner` is the tab whose PR lists are then refetched until they show the
-	 *  change (notified via `section-updated`). Returns the PR's status after the change, or `null` if it could not be read.
+	 *  change (notified via `section-updated`). Returns the PR's status after the change, and the comment if one was posted.
 	 */
-	runPrAction: (owner: string, id: string, action: PrAction, options?: InvokeOptions) => typedError<PrStatus_Serialize | null, AppError>(__TAURI_INVOKE("run_pr_action", { owner, id, action }, options)),
+	runPrAction: (owner: string, id: string, action: PrAction, options?: InvokeOptions) => typedError<PrActionResult_Serialize, AppError>(__TAURI_INVOKE("run_pr_action", { owner, id, action }, options)),
 	/**
 	 *  Sets up a tab that has no views yet: makes its first issue view and PR view from the chosen repositories and filters,
 	 *  saves them to the config file, and starts fetching. Results are notified via `section-updated`.
@@ -518,6 +518,25 @@ export type PrAction =
 { kind: "comment"; body: string } | 
 /**  `head_oid` is the latest commit shown to the user. GitHub refuses to merge if others were pushed since. */
 { kind: "merge"; method: MergeMethod; headOid: string } | { kind: "close" } | { kind: "reopen" };
+
+/**  What GitHub returned for an action that was done. */
+export type PrActionResult = PrActionResult_Serialize | PrActionResult_Deserialize;
+
+/**  What GitHub returned for an action that was done. */
+export type PrActionResult_Deserialize = {
+	/**  The PR afterwards. `None` if it could not be read. */
+	status?: PrStatus_Deserialize | null,
+	/**  The comment that was posted. `None` for other actions, or if it could not be read. */
+	comment?: Comment_Deserialize | null,
+};
+
+/**  What GitHub returned for an action that was done. */
+export type PrActionResult_Serialize = {
+	/**  The PR afterwards. `None` if it could not be read. */
+	status: PrStatus_Serialize | null,
+	/**  The comment that was posted. `None` for other actions, or if it could not be read. */
+	comment: Comment_Serialize | null,
+};
 
 /**
  *  Current state of a PR and what you can do with it. Fetched apart from `ItemDetail`, because `updatedAt` doesn't change
