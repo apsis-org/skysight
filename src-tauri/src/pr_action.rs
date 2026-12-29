@@ -139,7 +139,7 @@ fn action_error(error: SendError) -> AppError {
 
 /// Runs an action on the PR `id` (GraphQL node ID) and returns its status afterwards (`None` if it could not be read).
 /// The action is sent only once. If the reply doesn't tell whether it was done, the PR's state decides; a comment doesn't
-/// change the state, so that is reported as `MaybeCommented`.
+/// change the state, so that is reported as `MaybeCommented`. `PrUnchanged` if the state still hasn't changed.
 pub async fn run<G, GFut, S, SFut, W, WFut>(
     id: &str,
     action: &PrAction,
@@ -192,7 +192,7 @@ where
         }
     }
     Err(match state {
-        Some(state) => AppError::PrAction(format!("The PR is still {state}. ({reason})")),
+        Some(state) => AppError::PrUnchanged(format!("The PR is still {state}. ({reason})")),
         None => AppError::PrOutcomeUnknown(reason),
     })
 }
@@ -348,6 +348,7 @@ mod tests {
                 run.result,
                 Err(AppError::PrAction("Head branch was modified".into()))
             );
+            assert!(!run.result.unwrap_err().may_have_changed_pr());
         }
         for reply in [
             Err(SendError::NotSent("offline".into())),
@@ -370,6 +371,7 @@ mod tests {
             let run = run_with(&comment(), vec![reply]);
             let error = run.result.as_ref().unwrap_err();
             assert!(matches!(error, AppError::MaybeCommented(_)), "{error:?}");
+            assert!(error.may_have_changed_pr());
             assert_eq!(run.steps(), [("act", "t0")]);
         }
     }
@@ -401,7 +403,7 @@ mod tests {
         let undone = run_with(&merge(), vec![interrupted(), read("OPEN"), read("OPEN")]);
         assert_eq!(
             undone.result,
-            Err(AppError::PrAction(
+            Err(AppError::PrUnchanged(
                 "The PR is still open. (timed out)".into()
             ))
         );
@@ -410,5 +412,8 @@ mod tests {
             unreadable.result,
             Err(AppError::PrOutcomeUnknown("timed out".into()))
         );
+        for run in [undone, unreadable] {
+            assert!(run.result.unwrap_err().may_have_changed_pr());
+        }
     }
 }

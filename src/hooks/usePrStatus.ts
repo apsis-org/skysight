@@ -25,14 +25,21 @@ type Loaded = { key: string; error: AppError | null; settled: boolean };
 
 /**
  * Read the state of the PR shown in the detail panel, and what can be done with it. Read again when another row is shown,
- * when the row's updated time changes, and when `reloads` changes. `status` is `null` for issues and until first read.
+ * when the row changes (checks finish without changing its updated time), and when `reloads` changes. `status` is `null`
+ * for issues and until first read.
  * `checking` is whether it is about to be read (again).
  */
 export function usePrStatus(
-  { id, updatedAt, isPullRequest }: Pick<Item, "id" | "updatedAt" | "isPullRequest">,
+  {
+    id,
+    updatedAt,
+    checks,
+    reviewDecision,
+    isPullRequest,
+  }: Pick<Item, "id" | "updatedAt" | "checks" | "reviewDecision" | "isPullRequest">,
   reloads: number,
 ): { status: PrStatus | null; error: AppError | null; checking: boolean } {
-  const key = `${id}@${updatedAt}#${reloads}`;
+  const key = `${id}@${updatedAt}/${checks}/${reviewDecision}#${reloads}`;
   const [loaded, setLoaded] = useState<Loaded>({ key: "", error: null, settled: false });
 
   useEffect(() => {

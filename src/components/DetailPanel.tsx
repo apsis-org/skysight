@@ -22,7 +22,7 @@ import { rememberPrStatus, usePrStatus } from "../hooks/usePrStatus";
 import { errorMessage } from "../lib/errorMessage";
 import { sanitizeHtml } from "../lib/html";
 import { linkedTone, stateLabel } from "../lib/linked";
-import { withStatus } from "../lib/prActions";
+import { isInWantedState, withStatus } from "../lib/prActions";
 import { getPrWork, subscribePrWork, updatePrWork } from "../lib/prWork";
 import { relativeAgo } from "../lib/relativeTime";
 import { Avatar } from "./Avatar";
@@ -306,6 +306,13 @@ export function DetailPanel({
     reload();
   };
   const commentFailed = work.failure?.action === "comment";
+
+  // It went through after all (e.g. GitHub was slow to merge), so the failure no longer applies.
+  const outdatedFailure =
+    work.failure !== null && prStatus !== null && isInWantedState(work.failure.action, prStatus);
+  useEffect(() => {
+    if (outdatedFailure) updatePrWork(row.id, { failure: null });
+  }, [outdatedFailure, row.id]);
 
   /** Links in the body. Prevent navigating to the target, and open only github.com links. */
   const onClickLink = (event: MouseEvent<HTMLDivElement>) => {

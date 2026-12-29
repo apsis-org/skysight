@@ -112,6 +112,11 @@ export type AppError =
 { kind: "maybeCommented"; message: string } | 
 /**  A merge, close or reopen was sent, but neither the reply nor the PR's state afterwards could be read. */
 { kind: "prOutcomeUnknown"; message: string } | 
+/**
+ *  A merge, close or reopen was sent without a clear reply, and the PR didn't show the change when read afterwards.
+ *  GitHub may still be working on it.
+ */
+{ kind: "prUnchanged"; message: string } | 
 /**  The token lacks the `project` scope, which changing projects needs (`read:project` is not enough). */
 { kind: "missingProjectScope" } | 
 /**  Tried to open a URL that is not allowed. */

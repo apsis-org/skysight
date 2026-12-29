@@ -40,15 +40,23 @@ export function PrActions({
   onRecheck: () => void;
   onOpenInGitHub: () => void;
 }) {
-  /** Asking whether to merge. Holds the latest commit when asked, so one pushed in the meantime isn't merged. */
-  const [asked, setAsked] = useState<{ headOid: string } | null>(null);
+  /** Asking whether to merge. */
+  const [asked, setAsked] = useState(false);
+  /** The latest commit when the PR was shown, or that the user has confirmed since. Only this one is merged. */
+  const [seenHeadOid, setSeenHeadOid] = useState<string | null>(null);
   /** The method chosen here. `null` until one is. */
   const [chosen, setChosen] = useState<MergeMethod | null>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const mergeRef = useRef<HTMLButtonElement>(null);
 
   const mergeable = status !== null && status.canMerge && status.mergeability === "ready";
-  const confirming = asked !== null && mergeable;
+  // Updated during render rather than in an effect (React's recommendation).
+  if (status && seenHeadOid === null) setSeenHeadOid(status.headOid);
+  const hasNewCommits = status !== null && seenHeadOid !== null && status.headOid !== seenHeadOid;
+  const canAsk = mergeable && !hasNewCommits;
+  // Ask again rather than bringing the question (and the focus) back once the PR can be merged again.
+  if (asked && !canAsk) setAsked(false);
+  const confirming = asked && canAsk;
   const busy = sending !== null;
 
   useEffect(() => {
@@ -63,10 +71,11 @@ export function PrActions({
     if (ended && document.activeElement === document.body) focusDetail();
   }, [confirming, busy]);
 
+  /** Once it is shown (and enabled) again. */
+  const focusMerge = () => setTimeout(() => mergeRef.current?.focus());
   const cancel = useLatest(() => {
-    setAsked(null);
-    // Once it is shown again.
-    setTimeout(() => mergeRef.current?.focus());
+    setAsked(false);
+    focusMerge();
   });
   const cancelable = confirming && !busy;
   // Listen on the document, so it works wherever the focus is, and comes before the window-wide Esc (close the panel).
@@ -138,9 +147,9 @@ export function PrActions({
               className="picker-button primary"
               aria-disabled={busy}
               onClick={() => {
-                if (busy) return;
-                void onRun({ kind: "merge", method, headOid: asked.headOid }).then(() =>
-                  setAsked(null),
+                if (busy || seenHeadOid === null) return;
+                void onRun({ kind: "merge", method, headOid: seenHeadOid }).then(() =>
+                  setAsked(false),
                 );
               }}
             >
@@ -160,11 +169,11 @@ export function PrActions({
                 ref={mergeRef}
                 type="button"
                 className="picker-button primary"
-                disabled={!mergeable}
+                disabled={!canAsk}
                 aria-disabled={busy}
-                aria-describedby={blocker ? "pr-merge-blocker" : undefined}
+                aria-describedby={!canAsk ? "pr-merge-blocker" : undefined}
                 onClick={() => {
-                  if (!busy) setAsked({ headOid: status.headOid });
+                  if (!busy) setAsked(true);
                 }}
               >
                 Merge
@@ -195,7 +204,7 @@ export function PrActions({
       {blocker && (
         <p className="pr-actions-note" id="pr-merge-blocker">
           {blocker}
-          {mergeability === "unknown" && !checking && (
+          {(mergeability === "unknown" || mergeability === "blocked") && !checking && (
             <>
               {" "}
               <button type="button" className="picker-link" onClick={onRecheck}>
@@ -211,6 +220,21 @@ export function PrActions({
               </button>
             </>
           )}
+        </p>
+      )}
+      {mergeable && hasNewCommits && (
+        <p className="pr-actions-note warning" id="pr-merge-blocker" role="status">
+          New commits were pushed after this PR was shown. Review them before merging.{" "}
+          <button
+            type="button"
+            className="picker-link"
+            onClick={() => {
+              setSeenHeadOid(status.headOid);
+              focusMerge();
+            }}
+          >
+            I reviewed them
+          </button>
         </p>
       )}
       {warning && <p className="pr-actions-note warning">{warning}</p>}

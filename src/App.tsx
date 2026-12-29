@@ -388,15 +388,18 @@ function SectionPane({
 
   /**
    * The selected PR, if it was merged, closed or reopened in the detail panel, and where its row is. When the row disappears,
-   * the panel keeps showing the PR until another row is selected, so that a closed PR can be reopened.
+   * the panel keeps showing the PR until another row is selected, so that a closed PR can be reopened. Forgotten when the
+   * row is only hidden by a filter: the panel closes then, and must not open by itself once the row disappears.
    */
   const [changedPr, setChangedPr] = useState<{ item: Item; index: number } | null>(null);
   if (changedPr) {
     // Updated during render, like selectedForNumber above.
     const row = visibleItems[selectedIndex];
     if (changedPr.item.id !== selectedId) setChangedPr(null);
-    else if (row && (row !== changedPr.item || selectedIndex !== changedPr.index))
-      setChangedPr({ item: row, index: selectedIndex });
+    else if (row) {
+      if (row !== changedPr.item || selectedIndex !== changedPr.index)
+        setChangedPr({ item: row, index: selectedIndex });
+    } else if (items.some((item) => item.id === selectedId)) setChangedPr(null);
   }
   /** `changedPr` once its row has disappeared. */
   const removedPr = selectedIndex < 0 && changedPr?.item.id === selectedId ? changedPr : null;

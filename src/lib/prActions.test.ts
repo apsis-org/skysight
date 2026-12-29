@@ -3,6 +3,7 @@ import type { Item_Serialize as Item, PrStatus_Serialize as PrStatus } from "../
 import {
   commentAction,
   initialMergeMethod,
+  isInWantedState,
   isMergeabilityPending,
   mergeBlocker,
   mergeWarning,
@@ -49,6 +50,22 @@ describe("withStatus", () => {
     expect(withStatus(item, null)).toBe(item);
     const old = status({ state: "CLOSED", updatedAt: "2026-11-01T00:00:00Z" });
     expect(withStatus(item, old)).toBe(item);
+  });
+});
+
+describe("isInWantedState", () => {
+  it("tells whether a merge, close or reopen went through after all", () => {
+    expect(isInWantedState("merge", status({ state: "MERGED" }))).toBe(true);
+    expect(isInWantedState("close", status({ state: "CLOSED" }))).toBe(true);
+    expect(isInWantedState("reopen", status({ state: "OPEN" }))).toBe(true);
+    expect(isInWantedState("merge", status({ state: "OPEN" }))).toBe(false);
+    expect(isInWantedState("merge", status({ state: "CLOSED" }))).toBe(false);
+  });
+
+  it("never tells it for a comment, which doesn't change the state", () => {
+    for (const state of ["OPEN", "CLOSED", "MERGED"]) {
+      expect(isInWantedState("comment", status({ state }))).toBe(false);
+    }
   });
 });
 

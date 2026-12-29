@@ -41,6 +41,10 @@ pub enum AppError {
     /// A merge, close or reopen was sent, but neither the reply nor the PR's state afterwards could be read.
     #[error("The PR may have been changed: {0}")]
     PrOutcomeUnknown(String),
+    /// A merge, close or reopen was sent without a clear reply, and the PR didn't show the change when read afterwards.
+    /// GitHub may still be working on it.
+    #[error("The PR doesn't show the change: {0}")]
+    PrUnchanged(String),
     /// The token lacks the `project` scope, which changing projects needs (`read:project` is not enough).
     #[error("The token lacks the project scope")]
     MissingProjectScope,
@@ -53,6 +57,14 @@ pub enum AppError {
 }
 
 impl AppError {
+    /// Whether an action on a PR may have been carried out, or may still be, despite this error.
+    pub fn may_have_changed_pr(&self) -> bool {
+        matches!(
+            self,
+            AppError::MaybeCommented(_) | AppError::PrOutcomeUnknown(_) | AppError::PrUnchanged(_)
+        )
+    }
+
     /// Whether this is an auth or connection error. It happens the same way for every tab, so it is treated as app-wide status rather than per tab.
     pub fn is_connection(&self) -> bool {
         matches!(

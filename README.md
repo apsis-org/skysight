@@ -114,7 +114,7 @@ Select a PR to open its details. From there you can comment on it, merge it, clo
 
 - **Merge** asks for confirmation and lets you choose among the methods the repository allows. **Close** and **Reopen** take effect right away.
 - When a PR can't be merged (conflicts, a draft, missing reviews, and so on), the button is disabled and the reason is shown. If only checks that aren't required are failing or running, you are warned but can still merge.
-- If commits were pushed after the PR was shown, it is not merged. Review them, then try again.
+- If commits were pushed after the PR was shown, it is not merged. Skysight tells you about them, and you can merge once you confirm that you reviewed them.
 - Merging with administrator rights against the repository's rules is not offered. PRs that go through a merge queue have to be added to it on GitHub. Whether the branch is deleted afterwards is up to the repository's settings.
 - A comment you are writing is kept while you look at other items, but not after you quit.
 - If the connection is lost while a comment is being sent, Skysight can't tell whether it was posted. It says so, keeps what you wrote, and doesn't send it again by itself.

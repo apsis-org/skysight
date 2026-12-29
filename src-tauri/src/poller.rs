@@ -1057,7 +1057,7 @@ impl Engine {
     }
 
     /// Comments on, merges, closes or reopens a PR, then refetches the PR lists of `owner`'s tab in the background until
-    /// they show it.
+    /// they show it. Also if it failed but may have been done anyway.
     pub async fn run_pr_action(
         self: &Arc<Self>,
         app: &AppHandle,
@@ -1078,7 +1078,7 @@ impl Engine {
             .unwrap_or_default();
         let client = &self.client;
         let sending = self.sending.read().await;
-        let status = pr_action::run(
+        let result = pr_action::run(
             &id,
             action,
             || self.token(gh_path.clone()),
@@ -1086,11 +1086,17 @@ impl Engine {
             |token, body| async move { github::try_send(client, &token, &body).await },
             tokio::time::sleep,
         )
-        .await?;
+        .await;
         drop(sending);
-        let awaited = Awaited::after(action, before);
-        self.refetch_until(app, owner, ItemKind::Prs, id, awaited);
-        Ok(status)
+        if result
+            .as_ref()
+            .err()
+            .is_none_or(AppError::may_have_changed_pr)
+        {
+            let awaited = Awaited::after(action, before);
+            self.refetch_until(app, owner, ItemKind::Prs, id, awaited);
+        }
+        result
     }
 
     // ---- Changing items ----

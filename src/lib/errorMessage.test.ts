@@ -19,6 +19,15 @@ describe("errorMessage", () => {
   });
 });
 
+describe("errorMessage for a PR that doesn't show a change", () => {
+  it("doesn't call it refused", () => {
+    const message = errorMessage({ kind: "prUnchanged", message: "The PR is still open." });
+    expect(message).toContain("may still go through");
+    expect(message).toContain("The PR is still open.");
+    expect(message).not.toContain("didn't accept");
+  });
+});
+
 describe("loadErrorMessage", () => {
   it("asks to try again when offline, instead of promising a refetch", () => {
     const message = loadErrorMessage({ kind: "network", message: "timed out" });

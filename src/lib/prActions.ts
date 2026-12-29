@@ -20,6 +20,19 @@ export function withStatus(item: Item, status: PrStatus | null): Item {
   return { ...item, state, isDraft, reviewDecision, checks, updatedAt };
 }
 
+/** The PR's state once an action is done. `null` if it doesn't change the state. */
+const WANTED_STATE: Record<PrAction["kind"], string | null> = {
+  comment: null,
+  merge: "MERGED",
+  close: "CLOSED",
+  reopen: "OPEN",
+};
+
+/** Whether the PR is in the state the action was meant to bring, even if the action was reported as failed. */
+export function isInWantedState(action: PrAction["kind"], status: PrStatus): boolean {
+  return WANTED_STATE[action] === status.state;
+}
+
 /** Whether an open PR's mergeability has to be read again because GitHub hasn't worked it out. */
 export function isMergeabilityPending(status: PrStatus): boolean {
   return status.state === "OPEN" && status.mergeability === "unknown";
