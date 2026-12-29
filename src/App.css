@@ -2181,7 +2181,6 @@ kbd {
   gap: 6px;
 }
 
-.new-issue-select,
 .poll-interval-select {
   position: relative;
   display: inline-flex;
@@ -2208,13 +2207,11 @@ kbd {
 }
 
 /* The option list (the OS menu) uses the floating surface color. */
-.new-issue-select option,
 .poll-interval-select option {
   background: var(--raised);
   color: var(--fg);
 }
 
-.new-issue-select .chevron-icon,
 .poll-interval-select .chevron-icon {
   position: absolute;
   right: 5px;
@@ -2914,28 +2911,6 @@ kbd {
   white-space: nowrap;
 }
 
-.new-issue-select select {
-  width: 100%;
-  height: 30px;
-  padding: 0 26px 0 9px;
-  border: 1px solid var(--border-strong);
-  border-radius: 4px;
-  appearance: none;
-  background: var(--bg);
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-
-.new-issue-select select:disabled {
-  color: var(--muted);
-  cursor: default;
-}
-
-.new-issue-select .chevron-icon {
-  right: 9px;
-}
-
 .new-issue-body {
   min-height: 140px;
   padding: 6px 9px;
@@ -3014,6 +2989,28 @@ kbd {
   border-radius: 8px;
   background: var(--raised);
   box-shadow: var(--shadow);
+}
+
+/* The repository is at the top of the dialog, so its list opens downward. */
+.choice-field-panel.below {
+  top: calc(100% + 4px);
+  bottom: auto;
+}
+
+.repo-option {
+  flex-shrink: 0;
+}
+
+.repo-option.active {
+  background: var(--hover);
+}
+
+.repo-option[aria-selected="true"] {
+  background: var(--selected);
+}
+
+.repo-option.active[aria-selected="true"] {
+  background: color-mix(in srgb, var(--selected), var(--fg) 8%);
 }
 
 .new-issue-result {

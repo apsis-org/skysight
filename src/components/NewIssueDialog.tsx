@@ -11,7 +11,7 @@ import { useLatest } from "../hooks/useLatest";
 import { errorMessage, loadErrorMessage } from "../lib/errorMessage";
 import { EMPTY_DRAFT, buildIssue, forAnotherRepo, hasInput, initialRepo } from "../lib/newIssue";
 import { ChoiceField } from "./ChoiceField";
-import { ChevronIcon } from "./Icons";
+import { RepoField } from "./RepoField";
 
 const FIELDS: readonly { field: EditField; label: string }[] = [
   { field: "labels", label: "Labels" },
@@ -187,33 +187,21 @@ export function NewIssueDialog({
           <>
             <div className="picker-body">
               <div className="picker-section">
-                <label className="picker-label" htmlFor="new-issue-repo">
+                <span id="new-issue-repo-label" className="picker-label">
                   Repository
-                </label>
-                <span className="new-issue-select">
-                  <select
-                    id="new-issue-repo"
-                    value={repo?.id ?? ""}
-                    disabled={!repos || creating}
-                    onChange={(event) => {
-                      setRepo(repos?.find((r) => r.id === event.target.value) ?? null);
-                      setRepoChoice((n) => n + 1);
-                      setDraft(forAnotherRepo);
-                    }}
-                  >
-                    <option value="" disabled>
-                      {repos || loadError
-                        ? "Choose a repository"
-                        : (repository?.split("/")[1] ?? "Loading repositories…")}
-                    </option>
-                    {repos?.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.name}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronIcon />
                 </span>
+                <RepoField
+                  labelId="new-issue-repo-label"
+                  repos={repos}
+                  value={repo}
+                  pendingName={repository?.split("/")[1] ?? null}
+                  disabled={loadError !== null || repos?.length === 0 || creating}
+                  onChange={(chosen) => {
+                    setRepo(chosen);
+                    setRepoChoice((n) => n + 1);
+                    setDraft(forAnotherRepo);
+                  }}
+                />
                 {loadError && (
                   <p className="picker-note error-text">
                     {loadErrorMessage(loadError)}{" "}

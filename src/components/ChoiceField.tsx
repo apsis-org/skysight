@@ -6,6 +6,7 @@ import {
   type EditValue_Serialize as EditValue,
   commands,
 } from "../bindings";
+import { usePanelDismiss } from "../hooks/usePanelDismiss";
 import { searchChoices } from "../lib/cellEdit";
 import { loadErrorMessage } from "../lib/errorMessage";
 import { CHOICE_TEXT, ChoiceName, MAX_SHOWN } from "./ChoiceName";
@@ -76,38 +77,7 @@ export function ChoiceField({
   const usable = (readable || pending) && !disabled && error === null && choices?.length !== 0;
   const panelShown = open && usable;
 
-  // Listen on the document: WebKit doesn't focus a clicked checkbox, so the focus moves out to the dialog.
-  useEffect(() => {
-    if (!panelShown) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing) return;
-      const control = controlRef.current;
-      const target = event.target as Node;
-      // Leave it alone when the focus is on something else in the dialog.
-      if (!control?.contains(target) && !target.contains(control)) return;
-      // Close only the choices, not the dialog.
-      event.preventDefault();
-      event.stopPropagation();
-      setOpen(false);
-      buttonRef.current?.focus();
-    };
-    document.addEventListener("keydown", onKeyDown, true);
-    return () => document.removeEventListener("keydown", onKeyDown, true);
-  }, [panelShown]);
-
-  // Clicking elsewhere closes the choices.
-  useEffect(() => {
-    if (!panelShown) return;
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Element;
-      if (controlRef.current?.contains(target)) return;
-      // Outside the dialog, close only the choices, not the dialog.
-      if (target.classList.contains("modal-backdrop")) event.stopPropagation();
-      setOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointerDown, true);
-    return () => document.removeEventListener("pointerdown", onPointerDown, true);
-  }, [panelShown]);
+  usePanelDismiss(panelShown, controlRef, buttonRef, () => setOpen(false));
 
   const placeholder =
     repositoryId === null && !pending

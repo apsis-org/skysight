@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { EditValue_Serialize as EditValue, RepoInfo } from "../bindings";
-import { EMPTY_DRAFT, buildIssue, forAnotherRepo, hasInput, initialRepo } from "./newIssue";
+import {
+  EMPTY_DRAFT,
+  buildIssue,
+  forAnotherRepo,
+  hasInput,
+  initialRepo,
+  searchRepos,
+} from "./newIssue";
 
 const repo = (name: string, canCreateIssues = true): RepoInfo => ({
   id: `id-${name}`,
@@ -76,5 +83,20 @@ describe("buildIssue", () => {
       assignees: chosen.assignees,
       projects: chosen.project,
     });
+  });
+});
+
+describe("searchRepos", () => {
+  const names = (query: string) =>
+    searchRepos([repo("ai-plugins"), repo("band-app"), repo("App-web")], query).map((r) => r.name);
+
+  it("lists everything while nothing is typed", () => {
+    expect(names(" ")).toEqual(["ai-plugins", "band-app", "App-web"]);
+  });
+
+  it("matches any part of the name, with names starting with the query first", () => {
+    expect(names("app")).toEqual(["App-web", "band-app"]);
+    expect(names("PLUG")).toEqual(["ai-plugins"]);
+    expect(names("zzz")).toEqual([]);
   });
 });

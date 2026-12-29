@@ -30,6 +30,15 @@ export function initialRepo(
   );
 }
 
+/** Repositories whose name contains the query (case-insensitive). Those starting with it come first. */
+export function searchRepos(repos: readonly RepoInfo[], query: string): readonly RepoInfo[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return repos;
+  const matching = repos.filter((repo) => repo.name.toLowerCase().includes(q));
+  const starts = (repo: RepoInfo) => repo.name.toLowerCase().startsWith(q);
+  return [...matching.filter(starts), ...matching.filter((repo) => !starts(repo))];
+}
+
 /** The draft after switching to another repository, which has other labels, people and projects. */
 export function forAnotherRepo(draft: IssueDraft): IssueDraft {
   return { ...draft, chosen: NOTHING_CHOSEN };
