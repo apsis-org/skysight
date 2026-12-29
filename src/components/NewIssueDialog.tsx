@@ -49,6 +49,8 @@ export function NewIssueDialog({
 }) {
   const [repos, setRepos] = useState<RepoInfo[] | null>(null);
   const [loadError, setLoadError] = useState<AppError | null>(null);
+  /** Incrementing this reads the repositories again. */
+  const [attempt, setAttempt] = useState(0);
   const [repo, setRepo] = useState<RepoInfo | null>(null);
   const [draft, setDraft] = useState(EMPTY_DRAFT);
   const [creating, setCreating] = useState(false);
@@ -85,7 +87,7 @@ export function NewIssueDialog({
     return () => {
       active = false;
     };
-  }, [owner, repository]);
+  }, [owner, repository, attempt]);
 
   const issue = buildIssue(repo, draft);
   const repoUrl = repo && `https://github.com/${owner}/${repo.name}`;
@@ -207,7 +209,21 @@ export function NewIssueDialog({
                   </select>
                   <ChevronIcon />
                 </span>
-                {loadError && <p className="picker-note error-text">{errorMessage(loadError)}</p>}
+                {loadError && (
+                  <p className="picker-note error-text">
+                    {errorMessage(loadError)}{" "}
+                    <button
+                      type="button"
+                      className="picker-link"
+                      onClick={() => {
+                        setLoadError(null);
+                        setAttempt((n) => n + 1);
+                      }}
+                    >
+                      Try again
+                    </button>
+                  </p>
+                )}
                 {repos?.length === 0 && (
                   <p className="picker-note">
                     There are no repositories where you can create issues.
