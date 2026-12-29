@@ -2901,6 +2901,124 @@ kbd {
   opacity: 0.5;
 }
 
+/* Creating an issue. The dialog reuses the parts of the view editor. */
+.new-issue-button {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px 0 9px;
+  white-space: nowrap;
+}
+
+.new-issue-body {
+  min-height: 140px;
+  padding: 6px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+
+/* Name on the left; on the right, a button with the chosen values that opens the choices above it. */
+.choice-field-button {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  position: relative;
+  width: 100%;
+  min-height: 30px;
+  padding: 3px 26px 3px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.choice-field-button:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.choice-field-button[aria-expanded="true"] {
+  border-color: color-mix(in srgb, var(--focus) 55%, transparent);
+}
+
+.choice-field-button .chevron-icon {
+  position: absolute;
+  top: 0;
+  right: 9px;
+  height: 28px;
+  color: var(--muted);
+}
+
+.choice-field-button:disabled .chevron-icon {
+  visibility: hidden;
+}
+
+.choice-field-button:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.choice-field-none {
+  color: var(--muted);
+}
+
+.choice-field .picker-note {
+  margin-top: 4px;
+}
+
+/* Opens upward over the body: the fields are at the bottom of the dialog, and nothing moves. */
+.choice-field-panel {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 4px);
+  left: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  max-height: 240px;
+  padding: 6px 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--raised);
+  box-shadow: var(--shadow);
+}
+
+/* The repository is at the top of the dialog, so its list opens downward. */
+.choice-field-panel.below {
+  top: calc(100% + 4px);
+  bottom: auto;
+}
+
+.repo-option {
+  flex-shrink: 0;
+}
+
+.repo-option.active {
+  background: var(--hover);
+}
+
+.repo-option[aria-selected="true"] {
+  background: var(--selected);
+}
+
+.repo-option.active[aria-selected="true"] {
+  background: color-mix(in srgb, var(--selected), var(--fg) 8%);
+}
+
+.new-issue-result {
+  margin: 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .side-toggle .chevron-icon {
     transition: none;

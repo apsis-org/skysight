@@ -664,6 +664,33 @@ pub struct Reply {
     pub scopes: Option<String>,
 }
 
+/// Why a request got no usable response. Tells whether GitHub may have carried it out.
+#[derive(Debug)]
+pub enum SendError {
+    /// GitHub was not reached, so nothing was sent.
+    NotSent(String),
+    /// The connection was lost, or the time ran out, before the whole response arrived.
+    Interrupted(String),
+    /// 401.
+    Unauthorized,
+    /// Any other HTTP error.
+    Status(reqwest::StatusCode, String),
+}
+
+impl From<SendError> for AppError {
+    fn from(error: SendError) -> Self {
+        match error {
+            SendError::NotSent(message) | SendError::Interrupted(message) => {
+                AppError::Network(message)
+            }
+            SendError::Unauthorized => AppError::NotLoggedIn("Token is invalid".into()),
+            SendError::Status(status, text) => {
+                AppError::Unexpected(format!("GitHub returned {status}: {text}"))
+            }
+        }
+    }
+}
+
 /// Sends a GraphQL query and returns the response body. 401 becomes `NotLoggedIn` (the caller refetches the token).
 async fn post(
     client: &reqwest::Client,
@@ -679,17 +706,32 @@ pub async fn send(
     token: &str,
     body: &serde_json::Value,
 ) -> Result<Reply, AppError> {
+    Ok(try_send(client, token, body).await?)
+}
+
+/// Like `send`, but keeps apart the ways it can fail.
+pub async fn try_send(
+    client: &reqwest::Client,
+    token: &str,
+    body: &serde_json::Value,
+) -> Result<Reply, SendError> {
     let response = client
         .post(GRAPHQL_URL)
         .bearer_auth(token)
         .json(body)
         .send()
         .await
-        .map_err(|e| AppError::Network(e.to_string()))?;
+        .map_err(|e| {
+            if e.is_connect() {
+                SendError::NotSent(e.to_string())
+            } else {
+                SendError::Interrupted(e.to_string())
+            }
+        })?;
 
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(AppError::NotLoggedIn("Token is invalid".into()));
+        return Err(SendError::Unauthorized);
     }
     let scopes = response
         .headers()
@@ -699,11 +741,9 @@ pub async fn send(
     let text = response
         .text()
         .await
-        .map_err(|e| AppError::Network(e.to_string()))?;
+        .map_err(|e| SendError::Interrupted(e.to_string()))?;
     if !status.is_success() {
-        return Err(AppError::Unexpected(format!(
-            "GitHub returned {status}: {text}"
-        )));
+        return Err(SendError::Status(status, text));
     }
     Ok(Reply { body: text, scopes })
 }
@@ -741,7 +781,7 @@ query ($login: String!, $after: String) {
   repositoryOwner(login: $login) {
     repositories(first: 100, after: $after, ownerAffiliations: [OWNER], orderBy: { field: NAME, direction: ASC }) {
       pageInfo { hasNextPage endCursor }
-      nodes { name isPrivate isArchived }
+      nodes { id name isPrivate isArchived viewerCanCreateIssues viewerPermission }
     }
   }
 }
@@ -757,13 +797,47 @@ pub struct Viewer {
     pub organizations: Vec<String>,
 }
 
-/// An owner's repository (shown in the screen for choosing repositories to fetch).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+/// An owner's repository (shown where repositories to fetch, or the one to create an issue in, are chosen).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RepoInfo {
+    /// GraphQL node ID.
+    pub id: String,
     pub name: String,
     pub is_private: bool,
     pub is_archived: bool,
+    /// Whether you can create issues in it.
+    pub can_create_issues: bool,
+    /// Whether you have the Triage role or higher, which setting labels and assignees needs.
+    pub can_triage: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RepoNode {
+    id: String,
+    name: String,
+    is_private: bool,
+    is_archived: bool,
+    /// `true` even for archived repositories.
+    viewer_can_create_issues: bool,
+    viewer_permission: Option<String>,
+}
+
+impl From<RepoNode> for RepoInfo {
+    fn from(node: RepoNode) -> Self {
+        RepoInfo {
+            can_create_issues: node.viewer_can_create_issues && !node.is_archived,
+            can_triage: matches!(
+                node.viewer_permission.as_deref(),
+                Some("ADMIN" | "MAINTAIN" | "WRITE" | "MODERATE" | "TRIAGE")
+            ),
+            id: node.id,
+            name: node.name,
+            is_private: node.is_private,
+            is_archived: node.is_archived,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -823,7 +897,7 @@ struct OwnerNode {
 #[serde(rename_all = "camelCase")]
 struct RepoConnection {
     page_info: PageInfo,
-    nodes: Vec<Option<RepoInfo>>,
+    nodes: Vec<Option<RepoNode>>,
 }
 
 #[derive(Deserialize)]
@@ -877,7 +951,7 @@ pub async fn repositories(
             "variables": { "login": owner, "after": after },
         });
         let page = parse_repos(&post(client, token, &body).await?, owner)?;
-        repos.extend(page.nodes.into_iter().flatten());
+        repos.extend(page.nodes.into_iter().flatten().map(RepoInfo::from));
         match (page.page_info.has_next_page, page.page_info.end_cursor) {
             (true, Some(cursor)) => after = Some(cursor),
             _ => break,
@@ -1616,17 +1690,34 @@ mod tests {
 
     #[test]
     fn parses_repositories_page() {
-        let body = r#"{"data":{"repositoryOwner":{"repositories":{"pageInfo":{"hasNextPage":true,"endCursor":"c1"},"nodes":[{"name":"web","isPrivate":true,"isArchived":false},null]}}}}"#;
+        let body = r#"{"data":{"repositoryOwner":{"repositories":{"pageInfo":{"hasNextPage":true,"endCursor":"c1"},"nodes":[{"id":"R1","name":"web","isPrivate":true,"isArchived":false,"viewerCanCreateIssues":true,"viewerPermission":"TRIAGE"},null,{"id":"R2","name":"old","isPrivate":false,"isArchived":true,"viewerCanCreateIssues":true,"viewerPermission":"READ"}]}}}}"#;
         let page = parse_repos(body, "o").unwrap();
         assert!(page.page_info.has_next_page);
         assert_eq!(page.page_info.end_cursor.as_deref(), Some("c1"));
         assert_eq!(
-            page.nodes.into_iter().flatten().collect::<Vec<_>>(),
-            vec![RepoInfo {
-                name: "web".into(),
-                is_private: true,
-                is_archived: false
-            }]
+            page.nodes
+                .into_iter()
+                .flatten()
+                .map(RepoInfo::from)
+                .collect::<Vec<_>>(),
+            vec![
+                RepoInfo {
+                    id: "R1".into(),
+                    name: "web".into(),
+                    is_private: true,
+                    is_archived: false,
+                    can_create_issues: true,
+                    can_triage: true,
+                },
+                RepoInfo {
+                    id: "R2".into(),
+                    name: "old".into(),
+                    is_private: false,
+                    is_archived: true,
+                    can_create_issues: false,
+                    can_triage: false,
+                },
+            ]
         );
     }
 

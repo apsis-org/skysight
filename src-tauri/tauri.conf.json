@@ -15,7 +15,8 @@
         "title": "Skysight",
         "width": 1000,
         "height": 700,
-        "theme": "Dark"
+        "theme": "Dark",
+        "acceptFirstMouse": true
       }
     ],
     "security": {

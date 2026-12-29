@@ -19,13 +19,14 @@ describe("keyToAction", () => {
     expect(keyToAction(press("ArrowUp"))).toEqual({ kind: "move", delta: -1 });
   });
 
-  it("opens the detail panel with Enter and GitHub with o, and binds i, p, r, and /", () => {
+  it("opens the detail panel with Enter and GitHub with o, and binds i, p, r, n, and /", () => {
     expect(keyToAction(press("Enter"))).toEqual({ kind: "openDetail" });
     expect(keyToAction(press("o"))).toEqual({ kind: "openInBrowser" });
     expect(keyToAction(press("i"))).toEqual({ kind: "setItemKind", itemKind: "issues" });
     expect(keyToAction(press("p"))).toEqual({ kind: "setItemKind", itemKind: "prs" });
     expect(keyToAction(press("s"))).toBeNull();
     expect(keyToAction(press("r"))).toEqual({ kind: "refresh" });
+    expect(keyToAction(press("n"))).toEqual({ kind: "newIssue" });
     expect(keyToAction(press("/"))).toEqual({ kind: "search" });
     expect(keyToAction(press("c"))).toEqual({ kind: "clearSearch" });
     expect(keyToAction(press("Escape"))).toEqual({ kind: "dismiss" });
@@ -57,6 +58,7 @@ describe("keyToAction", () => {
 
   it("ignores keys with modifiers, keys during composition, and unbound keys", () => {
     expect(keyToAction(press("r", { metaKey: true }))).toBeNull();
+    expect(keyToAction(press("n", { metaKey: true }))).toBeNull();
     expect(keyToAction(press("j", { ctrlKey: true }))).toBeNull();
     expect(keyToAction(press("1", { altKey: true }))).toBeNull();
     expect(keyToAction(press("Enter", { isComposing: true }))).toBeNull();

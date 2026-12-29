@@ -6,6 +6,8 @@ import {
   type EditField,
   type Item_Serialize as Item,
   type ItemKind,
+  type NewIssue_Serialize as NewIssue,
+  type CreatedIssue_Serialize as CreatedIssue,
   type SectionData_Serialize as SectionData,
   type Selection,
   type SectionSummary_Serialize as SectionSummary,
@@ -343,6 +345,31 @@ export function useSkysight() {
     [],
   );
 
+  /**
+   * Create an issue in `reference` (`owner/name`), a repository of `owner`'s tab. The Rust side then refetches the tab's
+   * issue lists until the issue shows up. Announced here, unless adding it to projects failed (the dialog then says so).
+   */
+  const createIssue = useCallback(
+    async (
+      owner: string,
+      reference: string,
+      issue: NewIssue,
+    ): Promise<{ created: CreatedIssue } | { error: AppError }> => {
+      const result = await commands.createIssue(owner, issue);
+      if (result.status === "error") return { error: result.error };
+      const created = result.data;
+      if (created.projectError === null) {
+        setUndoNotice({
+          message: `Created ${reference}#${created.number}`,
+          change: null,
+          url: created.url,
+        });
+      }
+      return { created };
+    },
+    [],
+  );
+
   const undoEdit = useCallback(async (change: number) => {
     setUndoNotice(null);
     const result = await commands.undoEdit(change);
@@ -396,6 +423,7 @@ export function useSkysight() {
     error,
     setError,
     editItem,
+    createIssue,
     undoNotice,
     undoEdit,
     dismissUndo,

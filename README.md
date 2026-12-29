@@ -10,7 +10,7 @@ A macOS desktop app for viewing and sorting GitHub issues and PRs across multipl
 - Rust (rustup automatically uses the version in `rust-toolchain.toml`)
 - Node.js 24 or later
 - pnpm (the version in `packageManager` in `package.json`)
-- GitHub CLI (signed in with `gh auth login`). To change projects from the list, also run `gh auth refresh -s project`
+- GitHub CLI (signed in with `gh auth login`). To change projects from the list or add new issues to them, also run `gh auth refresh -s project`
 
 ## Commands
 
@@ -97,6 +97,17 @@ Click a cell in the Labels, Assignees, or Project column to change it. Values yo
 - Removing an issue from a project discards its Status and other fields in that project, so Skysight sends the removal only after Undo disappears, when you make another change, or when you quit.
 - An item that no longer matches the view or the filters after a change disappears from the list when the popup closes.
 
+## Creating issues
+
+Click **New issue** above the list of issues, or press `n`. Only the repository and the title are required; you can also set the body (Markdown), labels, assignees, and projects. The repository is filled in when one is selected in the sidebar.
+
+- Repositories where you can't create issues, including archived ones, are not offered.
+- Labels and assignees need the Triage role or higher in the repository. Projects need the `project` scope, as described above.
+- Issue templates are not loaded. To use one, follow the link to GitHub's own form in the dialog.
+- If the connection is lost or GitHub fails while the issue is being created, Skysight can't tell whether it was created. It says so and keeps what you entered; check GitHub before trying again.
+- If the issue was created but could not be added to a project, the dialog shows the issue and the reason. Add it to the project from the list or on GitHub.
+- GitHub's search takes a while to find a new issue, so Skysight looks for it for up to a minute. It appears in the list only if it matches the view and the filters.
+
 ## Keyboard shortcuts
 
 | Key                  | Action                                                                   |
@@ -111,6 +122,7 @@ Click a cell in the Labels, Assignees, or Project column to change it. Values yo
 | `Shift+P` (sidebar)  | Pin or unpin the selected repository                                     |
 | `←` / `→` (tab bar)  | Switch tabs. `↓` returns to the sidebar                                  |
 | `r`                  | Refresh the current section                                              |
+| `n`                  | Create an issue (in Issues)                                              |
 | `/`                  | Filter by title (`Esc` to close)                                         |
 | `c` / `⌘+Backspace`  | Clear the filter (`c` in the list, `⌘+Backspace` in the filter field)    |
 | `Esc`                | Clear the filter (in full screen, exiting full screen takes priority)    |

@@ -10,7 +10,9 @@ import { type FilterableItem, matchesFilters } from "../lib/columnFilter";
 import { CONDITION_OPTIONS } from "../lib/repoPicker";
 import { viewFilterValues } from "../lib/views";
 import type {
+  AppError,
   Condition,
+  CreatedIssue_Serialize as CreatedIssue,
   Delta_Serialize as Delta,
   EditChoice_Serialize as EditChoice,
   EditField,
@@ -21,6 +23,7 @@ import type {
   ItemKind,
   Label,
   LinkedItem,
+  NewIssue_Serialize as NewIssue,
   Project,
   RepoInfo,
   SectionData_Serialize as SectionData,
@@ -348,28 +351,42 @@ const PRS: Record<string, Item[]> = {
   ],
 };
 
+function repo(
+  name: string,
+  isPrivate: boolean,
+  isArchived: boolean,
+  rest: Partial<RepoInfo> = {},
+): RepoInfo {
+  return {
+    id: name,
+    name,
+    isPrivate,
+    isArchived,
+    canCreateIssues: !isArchived,
+    canTriage: true,
+    ...rest,
+  };
+}
+
 const REPOS: Record<string, RepoInfo[]> = {
   [VIEWER]: [
-    { name: "dotfiles", isPrivate: false, isArchived: false },
-    { name: "field-notes", isPrivate: false, isArchived: false },
-    { name: "ledger-cli", isPrivate: true, isArchived: false },
-    { name: "old-blog", isPrivate: false, isArchived: true },
+    repo("dotfiles", false, false),
+    repo("field-notes", false, false),
+    repo("ledger-cli", true, false),
+    repo("old-blog", false, true),
   ],
   [ORG]: [
-    { name: "dock-api", isPrivate: true, isArchived: false },
-    { name: "dock-web", isPrivate: true, isArchived: false },
-    { name: "infra", isPrivate: true, isArchived: false },
+    repo("dock-api", true, false),
+    repo("dock-web", true, false),
+    repo("infra", true, false, { canTriage: false }),
   ],
   [BIG_ORG]: [
-    { name: "buoy", isPrivate: false, isArchived: false },
-    { name: "current", isPrivate: false, isArchived: false },
-    { name: "harbor", isPrivate: false, isArchived: false },
+    repo("buoy", false, false),
+    repo("current", false, false),
+    repo("harbor", false, false),
   ],
-  "lantern-oss": [
-    { name: "lantern", isPrivate: false, isArchived: false },
-    { name: "lantern-docs", isPrivate: false, isArchived: false },
-  ],
-  "old-team": [{ name: "legacy", isPrivate: true, isArchived: true }],
+  "lantern-oss": [repo("lantern", false, false), repo("lantern-docs", false, false)],
+  "old-team": [repo("legacy", true, true)],
 };
 
 type Views = Record<ItemKind, View[]>;
@@ -528,6 +545,11 @@ function filterChoices(owner: string, kind: ItemKind): FilterChoices {
   };
 }
 
+/** Adding a new issue to this project fails, to check what is shown when only that fails. */
+const FAILING_PROJECT = "Locked board (adding fails)";
+/** Creating an issue with this title ends without telling whether it was created. */
+const UNKNOWN_OUTCOME_TITLE = "timeout";
+
 /** Projects of each owner, including ones no item is in. */
 const PROJECTS: Record<string, Project[]> = {
   [VIEWER]: [project(VIEWER, 1, "Personal backlog"), project(VIEWER, 2, "Reading list")],
@@ -535,6 +557,7 @@ const PROJECTS: Record<string, Project[]> = {
     { title: "Platform roadmap", url: `https://github.com/orgs/${ORG}/projects/3` },
     { title: "Incident follow-ups", url: `https://github.com/orgs/${ORG}/projects/5` },
     { title: "Hiring", url: `https://github.com/orgs/${ORG}/projects/8` },
+    { title: FAILING_PROJECT, url: `https://github.com/orgs/${ORG}/projects/9` },
   ],
 };
 
@@ -559,26 +582,72 @@ function editChoices(id: string, field: EditField): EditChoice[] {
     .flatMap((lists) => Object.values(lists).flat())
     .find((i) => i.id === id);
   if (!target) throw new Error(`mockTauri: unknown item ${id}`);
-  const choices = {
-    labels: () =>
-      Object.values(L).map(({ name, color }) => ({
-        value: editValue(name, name, { color }),
-        selected: target.labels.some((label) => label.name === name),
-      })),
-    assignees: () =>
-      PEOPLE.map((login) => ({
-        value: editValue(login, login),
-        selected: target.assignees.some((p) => p.login === login),
-      })),
-    project: () =>
-      (PROJECTS[target.repository.split("/")[0]] ?? []).map(({ title, url }) => ({
-        value: editValue(url, title, { url }),
-        selected: target.projects.some((p) => p.url === url),
-      })),
-  }[field]();
-  return choices
-    .map((choice) => ({ ...choice, locked: null }))
+  const has = {
+    labels: new Set(target.labels.map((label) => label.name)),
+    assignees: new Set(target.assignees.map((p) => p.login)),
+    project: new Set(target.projects.map((p) => p.url)),
+  }[field];
+  return choiceValues(target.repository.split("/")[0], field)
+    .map((value) => ({ value, selected: has.has(value.id), locked: null }))
     .sort((a, b) => Number(b.selected) - Number(a.selected));
+}
+
+/** Everything that can be chosen for a field in the owner's repositories. */
+function choiceValues(owner: string, field: EditField): EditValue[] {
+  switch (field) {
+    case "labels":
+      return Object.values(L).map(({ name, color }) => editValue(name, name, { color }));
+    case "assignees":
+      return PEOPLE.map((login) => editValue(login, login));
+    case "project":
+      return (PROJECTS[owner] ?? []).map(({ title, url }) => editValue(url, title, { url }));
+  }
+}
+
+/** Fails a command the way the Rust side does: with an `AppError` instead of an `Error`. */
+function fail(error: AppError): Promise<never> {
+  return Promise.reject(error);
+}
+
+function newIssueChoices(
+  repositoryId: string,
+  field: EditField,
+): EditChoice[] | Promise<EditChoice[]> {
+  const owner = Object.keys(REPOS).find((o) => REPOS[o].some((r) => r.id === repositoryId)) ?? "";
+  // An owner whose projects can't be changed for lack of the scope.
+  if (owner === BIG_ORG && field === "project") return fail({ kind: "missingProjectScope" });
+  return choiceValues(owner, field).map((value) => ({ value, selected: false, locked: null }));
+}
+
+async function createIssue(owner: string, issue: NewIssue): Promise<CreatedIssue> {
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  if (issue.title === UNKNOWN_OUTCOME_TITLE) {
+    return fail({ kind: "maybeCreated", message: "operation timed out" });
+  }
+  const added = issue.projects.filter((p) => p.name !== FAILING_PROJECT);
+  const items = (ISSUES[owner] ??= []);
+  const number = Math.max(0, ...items.map((i) => i.number)) + 1;
+  const created = item(`${owner}/${issue.repositoryId}`, number, issue.title, {
+    author: person(VIEWER),
+    labels: issue.labels.map(({ name, color }) => ({ name, color: color ?? "ededed" })),
+    assignees: issue.assignees.map(({ name }) => person(name)),
+    projects: added.map(({ name, url }) => ({ title: name, url: url ?? "" })),
+    updatedAgo: 0,
+    createdAgo: 0,
+  });
+  // GitHub's search finds a new issue only after a while.
+  setTimeout(() => {
+    items.push(created);
+    void emit("section-updated", { sectionId: owner, kind: "issues" });
+  }, 3000);
+  return {
+    number,
+    url: created.url,
+    projectError:
+      added.length < issue.projects.length
+        ? { kind: "edit", message: "You don't have permission to add items to this project." }
+        : null,
+  };
 }
 
 /** Changes that can be undone. The index is the change's ID. */
@@ -627,6 +696,10 @@ function handle(cmd: string, args: Args): unknown {
       return filterChoices(String(args?.owner), args?.kind as ItemKind);
     case "get_edit_choices":
       return editChoices(String(args?.id), args?.field as EditField);
+    case "get_new_issue_choices":
+      return newIssueChoices(String(args?.repositoryId), args?.field as EditField);
+    case "create_issue":
+      return createIssue(String(args?.owner), args?.issue as NewIssue);
     case "edit_item": {
       const edit = {
         target: args?.target as EditTarget,

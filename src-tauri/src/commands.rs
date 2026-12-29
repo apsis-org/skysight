@@ -7,6 +7,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::cache::SectionId;
 use crate::config::{Selection, View};
+use crate::create::{CreatedIssue, NewIssue};
 use crate::edit::{Delta, EditChoice, EditField, EditTarget};
 use crate::error::AppError;
 use crate::github::{ItemDetail, ItemKind, RepoInfo};
@@ -55,7 +56,7 @@ pub async fn refresh(
     }
 }
 
-/// List of the owner's repositories (shown in the screen for choosing repositories to fetch).
+/// List of the owner's repositories (shown where repositories to fetch, or the one to create an issue in, are chosen).
 #[tauri::command]
 #[specta::specta]
 pub async fn list_repos(engine: EngineState<'_>, owner: String) -> Result<Vec<RepoInfo>, AppError> {
@@ -192,6 +193,30 @@ pub fn edit_item(
 #[specta::specta]
 pub fn undo_edit(app: AppHandle, engine: EngineState<'_>, change: u32) -> Result<bool, AppError> {
     engine.undo_edit(&app, change)
+}
+
+/// Labels, people or projects that can be chosen for a new issue in a repository (`repository_id` is `RepoInfo::id`).
+#[tauri::command]
+#[specta::specta]
+pub async fn get_new_issue_choices(
+    engine: EngineState<'_>,
+    repository_id: String,
+    field: EditField,
+) -> Result<Vec<EditChoice>, AppError> {
+    engine.new_issue_choices(&repository_id, field).await
+}
+
+/// Creates an issue. `owner` is the tab whose issue lists are then refetched until the issue shows up
+/// (notified via `section-updated`). If only adding it to projects failed, succeeds with `projectError` set.
+#[tauri::command]
+#[specta::specta]
+pub async fn create_issue(
+    app: AppHandle,
+    engine: EngineState<'_>,
+    owner: SectionId,
+    issue: NewIssue,
+) -> Result<CreatedIssue, AppError> {
+    engine.create_issue(&app, owner, &issue).await
 }
 
 /// Auth status, last updated time, remaining rate limit, and error.

@@ -592,6 +592,46 @@ query ($id: ID!, $after: String) {
 }
 ";
 
+const REPO_LABELS_QUERY: &str = r"
+query ($id: ID!, $after: String) {
+  node(id: $id) {
+    ... on Repository {
+      page: labels(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id name color } }
+    }
+  }
+}
+";
+
+const REPO_ASSIGNEES_QUERY: &str = r"
+query ($id: ID!, $after: String) {
+  node(id: $id) {
+    ... on Repository {
+      page: assignableUsers(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { id name: login avatarUrl(size: 40) }
+      }
+    }
+  }
+}
+";
+
+const REPO_PROJECTS_QUERY: &str = r"
+query ($id: ID!, $after: String) {
+  node(id: $id) {
+    ... on Repository {
+      owner {
+        ... on ProjectV2Owner {
+          page: projectsV2(first: 100, after: $after) {
+            pageInfo { hasNextPage endCursor }
+            nodes { id name: title url closed viewerCanUpdate }
+          }
+        }
+      }
+    }
+  }
+}
+";
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Page<T> {
@@ -809,11 +849,32 @@ pub async fn fetch_choices(
         fetch_pages::<ValueNode>(client, token, query, pointer, item_id, field),
     )
     .await?;
-    let available = available
+    Ok(merge_choices(current, offered(available, field)))
+}
+
+/// Fetches what can be chosen for a field of a new issue in a repository. Nothing is selected.
+pub async fn fetch_new_issue_choices(
+    client: &reqwest::Client,
+    token: &str,
+    repository_id: &str,
+    field: EditField,
+) -> Result<Vec<EditChoice>, AppError> {
+    let (query, pointer) = match field {
+        EditField::Labels => (REPO_LABELS_QUERY, "/node/page"),
+        EditField::Assignees => (REPO_ASSIGNEES_QUERY, "/node/page"),
+        EditField::Project => (REPO_PROJECTS_QUERY, "/node/owner/page"),
+    };
+    let available =
+        fetch_pages::<ValueNode>(client, token, query, pointer, repository_id, field).await?;
+    Ok(merge_choices(Vec::new(), offered(available, field)))
+}
+
+/// Leaves out projects that are closed or can't be changed.
+fn offered(nodes: Vec<ValueNode>, field: EditField) -> impl Iterator<Item = EditValue> {
+    nodes
         .into_iter()
-        .filter(|node| field != EditField::Project || (!node.closed && node.viewer_can_update))
-        .map(EditValue::from);
-    Ok(merge_choices(current, available))
+        .filter(move |node| field != EditField::Project || (!node.closed && node.viewer_can_update))
+        .map(EditValue::from)
 }
 
 fn merge_choices(
@@ -893,7 +954,7 @@ fn people_or_labels_request(item_id: &str, field: EditField, delta: &Delta) -> s
 
 /// Request that adds the item to projects and removes it from others. `removed` are pairs of a project ID and the item's ID in it.
 /// `None` if there is nothing to send.
-fn project_request(
+pub fn project_request(
     item_id: &str,
     added: &[EditValue],
     removed: &[(String, String)],
@@ -930,7 +991,7 @@ fn project_request(
 }
 
 /// Any error means that at least a part of the change was not saved.
-fn check_saved(body: &str, field: EditField) -> Result<(), AppError> {
+pub fn check_saved(body: &str, field: EditField) -> Result<(), AppError> {
     #[derive(Deserialize)]
     struct Response {
         #[serde(default)]

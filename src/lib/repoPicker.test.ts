@@ -10,9 +10,12 @@ import {
 } from "./repoPicker";
 
 const repo = (name: string, extra: Partial<RepoInfo> = {}): RepoInfo => ({
+  id: `id-${name}`,
   name,
   isPrivate: false,
   isArchived: false,
+  canCreateIssues: true,
+  canTriage: true,
   ...extra,
 });
 

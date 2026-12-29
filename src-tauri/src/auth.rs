@@ -69,6 +69,33 @@ impl TokenStore {
     }
 }
 
+/// Calls GitHub with a token from `get`. If the API returns 401 or the token lacks the `project` scope, discards the token,
+/// gets a new one and retries once. If the scope is still missing, the token is discarded so that the next call uses one
+/// refreshed in the meantime. `call` runs again as a whole, so it must not contain a step that can't be repeated.
+pub async fn with_token<T, G, GFut, F, Fut>(
+    get: G,
+    invalidate: impl Fn() -> Result<(), AppError>,
+    call: F,
+) -> Result<T, AppError>
+where
+    G: Fn() -> GFut,
+    GFut: Future<Output = Result<String, AppError>>,
+    F: Fn(String) -> Fut,
+    Fut: Future<Output = Result<T, AppError>>,
+{
+    match call(get().await?).await {
+        Err(AppError::NotLoggedIn(_) | AppError::MissingProjectScope) => {
+            invalidate()?;
+            let result = call(get().await?).await;
+            if matches!(result, Err(AppError::MissingProjectScope)) {
+                invalidate()?;
+            }
+            result
+        }
+        result => result,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
