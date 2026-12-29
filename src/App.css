@@ -2947,15 +2947,16 @@ kbd {
   resize: vertical;
 }
 
-/* Name on the left; on the right, a button with the chosen values that opens the choices below it. */
+/* Name on the left; on the right, a button with the chosen values that opens the choices above it. */
 .choice-field-button {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 10px;
+  position: relative;
   width: 100%;
   min-height: 30px;
-  padding: 3px 9px;
+  padding: 3px 26px 3px 9px;
   border: 1px solid var(--border-strong);
   border-radius: 4px;
   background: var(--bg);
@@ -2969,27 +2970,50 @@ kbd {
   background: var(--hover);
 }
 
+.choice-field-button[aria-expanded="true"] {
+  border-color: color-mix(in srgb, var(--focus) 55%, transparent);
+}
+
+.choice-field-button .chevron-icon {
+  position: absolute;
+  top: 0;
+  right: 9px;
+  height: 28px;
+  color: var(--muted);
+}
+
+.choice-field-button:disabled .chevron-icon {
+  visibility: hidden;
+}
+
 .choice-field-button:disabled {
   color: var(--muted);
   cursor: default;
 }
 
 .choice-field-none {
-  color: var(--faint);
+  color: var(--muted);
 }
 
 .choice-field .picker-note {
   margin-top: 4px;
 }
 
+/* Opens upward over the body: the fields are at the bottom of the dialog, and nothing moves. */
 .choice-field-panel {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 4px);
+  left: 0;
+  z-index: 5;
   display: flex;
   flex-direction: column;
-  max-height: 220px;
-  margin-top: 4px;
+  max-height: 240px;
   padding: 6px 0;
   border: 1px solid var(--border-strong);
   border-radius: 8px;
+  background: var(--raised);
+  box-shadow: var(--shadow);
 }
 
 .new-issue-result {

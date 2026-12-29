@@ -9,6 +9,7 @@ import {
 import { searchChoices } from "../lib/cellEdit";
 import { loadErrorMessage } from "../lib/errorMessage";
 import { CHOICE_TEXT, ChoiceName, MAX_SHOWN } from "./ChoiceName";
+import { ChevronIcon } from "./Icons";
 
 /**
  * A field of a new issue whose values are chosen from those of the repository. Reads the choices from GitHub on its own,
@@ -18,6 +19,7 @@ export function ChoiceField({
   label,
   field,
   repositoryId,
+  pending,
   unavailable,
   disabled,
   values,
@@ -27,6 +29,8 @@ export function ChoiceField({
   field: EditField;
   /** `null` until a repository is chosen. */
   repositoryId: string | null;
+  /** Whether the repository is known but its ID is still being read. The field already looks and opens as usual. */
+  pending: boolean;
   /** Why nothing can be chosen (e.g. missing permission). `null` if it can. */
   unavailable: string | null;
   disabled: boolean;
@@ -68,7 +72,8 @@ export function ChoiceField({
     onChange(chosen.has(value.id) ? values.filter((v) => v.id !== value.id) : [...values, value]);
   const matching = searchChoices(choices ?? [], query);
   const shown = matching.slice(0, MAX_SHOWN);
-  const usable = readable && !disabled && choices !== null && choices.length > 0;
+  // Can be opened while the choices are being read, so that a click right after the dialog opened isn't ignored.
+  const usable = (readable || pending) && !disabled && error === null && choices?.length !== 0;
   const panelShown = open && usable;
 
   // Listen on the document: WebKit doesn't focus a clicked checkbox, so the focus moves out to the dialog.
@@ -90,16 +95,28 @@ export function ChoiceField({
     return () => document.removeEventListener("keydown", onKeyDown, true);
   }, [panelShown]);
 
+  // Clicking elsewhere closes the choices.
+  useEffect(() => {
+    if (!panelShown) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Element;
+      if (controlRef.current?.contains(target)) return;
+      // Outside the dialog, close only the choices, not the dialog.
+      if (target.classList.contains("modal-backdrop")) event.stopPropagation();
+      setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => document.removeEventListener("pointerdown", onPointerDown, true);
+  }, [panelShown]);
+
   const placeholder =
-    repositoryId === null
+    repositoryId === null && !pending
       ? "Choose a repository first"
-      : !readable || error
+      : unavailable !== null || error
         ? "Not available"
-        : choices === null
-          ? "Loading…"
-          : choices.length === 0
-            ? text.none
-            : "None";
+        : choices?.length === 0
+          ? text.none
+          : text.add;
   const note = unavailable ?? (error && loadErrorMessage(error));
 
   return (
@@ -126,6 +143,7 @@ export function ChoiceField({
           {values.map((value) => (
             <ChoiceName key={value.id} field={field} value={value} />
           ))}
+          <ChevronIcon />
         </button>
         {note && (
           <p id={`${id}-note`} className="picker-note">
@@ -169,7 +187,11 @@ export function ChoiceField({
                   </label>
                 </div>
               ))}
-              {matching.length === 0 && <p className="column-filter-empty">{text.noMatch}</p>}
+              {matching.length === 0 && (
+                <p className="column-filter-empty">
+                  {choices === null ? "Loading…" : text.noMatch}
+                </p>
+              )}
               {matching.length > shown.length && (
                 <p className="column-filter-empty">
                   {matching.length - shown.length} more. Type to narrow them down.

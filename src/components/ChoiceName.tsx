@@ -6,18 +6,24 @@ import { LabelChip } from "./LabelList";
 export const MAX_SHOWN = 200;
 
 /** Texts where values of a field are chosen. */
-export const CHOICE_TEXT: Record<EditField, { find: string; none: string; noMatch: string }> = {
+export const CHOICE_TEXT: Record<
+  EditField,
+  { add: string; find: string; none: string; noMatch: string }
+> = {
   labels: {
+    add: "Add labels",
     find: "Find a label",
     none: "This repository has no labels.",
     noMatch: "No matching labels.",
   },
   assignees: {
+    add: "Assign people",
     find: "Find a person",
     none: "Nobody can be assigned.",
     noMatch: "No matching people.",
   },
   project: {
+    add: "Add to projects",
     find: "Find a project",
     none: "There are no open projects you can change.",
     noMatch: "No matching projects.",

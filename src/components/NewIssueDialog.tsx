@@ -52,6 +52,8 @@ export function NewIssueDialog({
   /** Incrementing this reads the repositories again. */
   const [attempt, setAttempt] = useState(0);
   const [repo, setRepo] = useState<RepoInfo | null>(null);
+  /** Incremented when the user chooses a repository, so that the fields below start over. */
+  const [repoChoice, setRepoChoice] = useState(0);
   const [draft, setDraft] = useState(EMPTY_DRAFT);
   const [creating, setCreating] = useState(false);
   /** Set as soon as sending starts, so a second click before the next render doesn't send again. */
@@ -195,11 +197,14 @@ export function NewIssueDialog({
                     disabled={!repos || creating}
                     onChange={(event) => {
                       setRepo(repos?.find((r) => r.id === event.target.value) ?? null);
+                      setRepoChoice((n) => n + 1);
                       setDraft(forAnotherRepo);
                     }}
                   >
                     <option value="" disabled>
-                      {repos || loadError ? "Choose a repository" : "Loading repositories…"}
+                      {repos || loadError
+                        ? "Choose a repository"
+                        : (repository?.split("/")[1] ?? "Loading repositories…")}
                     </option>
                     {repos?.map((r) => (
                       <option key={r.id} value={r.id}>
@@ -229,12 +234,14 @@ export function NewIssueDialog({
                     There are no repositories where you can create issues.
                   </p>
                 )}
-                {repoUrl && (
+                {/* Shown before the repository is known too, so the dialog doesn't change its height once it is. */}
+                {!loadError && repos?.length !== 0 && (
                   <p className="picker-note">
                     Issue templates are not loaded here.{" "}
                     <button
                       type="button"
                       className="picker-link"
+                      style={{ visibility: repoUrl ? undefined : "hidden" }}
                       onClick={() => onOpenUrl(`${repoUrl}/issues/new/choose`)}
                     >
                       Use GitHub’s form
@@ -282,10 +289,11 @@ export function NewIssueDialog({
               <div className="picker-section">
                 {FIELDS.map(({ field, label }) => (
                   <ChoiceField
-                    key={`${repo?.id ?? ""}:${field}`}
+                    key={`${repoChoice}:${field}`}
                     label={label}
                     field={field}
                     repositoryId={repo?.id ?? null}
+                    pending={repository !== null && !repos && !loadError}
                     unavailable={whyUnavailable(repo, field)}
                     disabled={creating}
                     values={draft.chosen[field]}
