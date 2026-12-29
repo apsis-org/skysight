@@ -1,0 +1,106 @@
+import { describe, expect, it } from "vitest";
+import type { Item_Serialize as Item, PrStatus_Serialize as PrStatus } from "../bindings";
+import {
+  commentAction,
+  initialMergeMethod,
+  isMergeabilityPending,
+  mergeBlocker,
+  mergeWarning,
+  withStatus,
+} from "./prActions";
+
+const status = (rest: Partial<PrStatus> = {}): PrStatus => ({
+  state: "OPEN",
+  isDraft: false,
+  updatedAt: "2026-12-02T00:00:00Z",
+  headOid: "abc",
+  reviewDecision: null,
+  checks: "SUCCESS",
+  mergeability: "ready",
+  mergeMethods: ["MERGE", "SQUASH"],
+  defaultMergeMethod: "SQUASH",
+  canComment: true,
+  canMerge: true,
+  canClose: true,
+  canReopen: false,
+  ...rest,
+});
+
+describe("withStatus", () => {
+  const item = {
+    title: "Title",
+    state: "OPEN",
+    checks: "PENDING",
+    updatedAt: "2026-12-01T00:00:00Z",
+  } as Item;
+
+  it("prefers what was read for the panel over a list that is behind", () => {
+    expect(withStatus(item, status({ state: "MERGED" }))).toMatchObject({
+      title: "Title",
+      state: "MERGED",
+      checks: "SUCCESS",
+      updatedAt: "2026-12-02T00:00:00Z",
+    });
+    // Checks finish without changing the updated time.
+    expect(withStatus(item, status({ updatedAt: item.updatedAt })).checks).toBe("SUCCESS");
+  });
+
+  it("keeps the row when nothing was read yet or the list is newer", () => {
+    expect(withStatus(item, null)).toBe(item);
+    const old = status({ state: "CLOSED", updatedAt: "2026-11-01T00:00:00Z" });
+    expect(withStatus(item, old)).toBe(item);
+  });
+});
+
+describe("mergeBlocker", () => {
+  it("lets a PR be merged when GitHub does, whatever its checks", () => {
+    for (const checks of ["SUCCESS", "FAILURE", "PENDING", null]) {
+      expect(mergeBlocker(status({ checks }), false)).toBeNull();
+    }
+  });
+
+  it("gives the reason otherwise", () => {
+    const reason = (rest: Partial<PrStatus>) => mergeBlocker(status(rest), false);
+    expect(reason({ mergeability: "conflicting" })).toContain("conflicts");
+    expect(reason({ mergeability: "draft" })).toContain("Drafts");
+    expect(reason({ mergeability: "behind" })).toContain("out of date");
+    expect(reason({ mergeability: "queue" })).toContain("merge queue");
+    const blocked = (rest: Partial<PrStatus>) => reason({ mergeability: "blocked", ...rest });
+    expect(blocked({ reviewDecision: "REVIEW_REQUIRED" })).toContain("required reviews");
+    expect(blocked({ reviewDecision: "CHANGES_REQUESTED" })).toContain("changes were requested");
+    expect(blocked({ checks: "FAILURE" })).toContain("Checks are failing");
+    expect(blocked({})).toContain("See GitHub");
+  });
+
+  it("tells whether an unknown mergeability is still being checked", () => {
+    const unknown = status({ mergeability: "unknown" });
+    expect(mergeBlocker(unknown, true)).toContain("Checking");
+    expect(mergeBlocker(unknown, false)).toContain("couldn't tell");
+    expect(isMergeabilityPending(unknown)).toBe(true);
+    expect(isMergeabilityPending({ ...unknown, state: "MERGED" })).toBe(false);
+    expect(isMergeabilityPending(status())).toBe(false);
+  });
+});
+
+describe("mergeWarning", () => {
+  it("warns about failing and running checks only", () => {
+    expect(mergeWarning(status({ checks: "ERROR" }))).toContain("failing");
+    expect(mergeWarning(status({ checks: "PENDING" }))).toContain("running");
+    expect(mergeWarning(status())).toBeNull();
+    expect(mergeWarning(status({ checks: null }))).toBeNull();
+  });
+});
+
+describe("initialMergeMethod", () => {
+  it("starts with GitHub's default if the repository allows it", () => {
+    expect(initialMergeMethod(status())).toBe("SQUASH");
+    expect(initialMergeMethod(status({ mergeMethods: ["REBASE"] }))).toBe("REBASE");
+  });
+});
+
+describe("commentAction", () => {
+  it("sends what was typed as is, but nothing blank", () => {
+    expect(commentAction("    code\n")).toEqual({ kind: "comment", body: "    code\n" });
+    expect(commentAction(" \n")).toBeNull();
+  });
+});

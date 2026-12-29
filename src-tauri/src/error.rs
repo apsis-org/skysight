@@ -32,6 +32,15 @@ pub enum AppError {
     /// Creating an issue was sent, but the reply doesn't tell whether it worked (connection lost, timeout, 5xx, unreadable).
     #[error("The issue may have been created: {0}")]
     MaybeCreated(String),
+    /// GitHub refused a comment, merge, close or reopen of a PR, or could not be reached. Nothing was changed.
+    #[error("Cannot change the PR: {0}")]
+    PrAction(String),
+    /// A comment was sent, but the reply doesn't tell whether it was posted.
+    #[error("The comment may have been posted: {0}")]
+    MaybeCommented(String),
+    /// A merge, close or reopen was sent, but neither the reply nor the PR's state afterwards could be read.
+    #[error("The PR may have been changed: {0}")]
+    PrOutcomeUnknown(String),
     /// The token lacks the `project` scope, which changing projects needs (`read:project` is not enough).
     #[error("The token lacks the project scope")]
     MissingProjectScope,

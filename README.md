@@ -1,6 +1,6 @@
 # Skysight
 
-A macOS desktop app for viewing and sorting GitHub issues and PRs across multiple owners (users and orgs). Built with Tauri v2, React, and TypeScript.
+A macOS desktop app for viewing, sorting, and acting on GitHub issues and PRs across multiple owners (users and orgs). Built with Tauri v2, React, and TypeScript.
 
 ![Skysight showing open issues for an organization, with a repository sidebar, labels, and update times](.github/assets/screenshot.png)
 
@@ -108,26 +108,42 @@ Click **New issue** above the list of issues, or press `n`. Only the repository 
 - If the issue was created but could not be added to a project, the dialog shows the issue and the reason. Add it to the project from the list or on GitHub.
 - GitHub's search takes a while to find a new issue, so Skysight looks for it for up to a minute. It appears in the list only if it matches the view and the filters.
 
+## Commenting on, merging, and closing PRs
+
+Select a PR to open its details. From there you can comment on it, merge it, close it, or reopen it. Actions you don't have permission for are not shown.
+
+- **Merge** asks for confirmation and lets you choose among the methods the repository allows. **Close** and **Reopen** take effect right away.
+- When a PR can't be merged (conflicts, a draft, missing reviews, and so on), the button is disabled and the reason is shown. If only checks that aren't required are failing or running, you are warned but can still merge.
+- If commits were pushed after the PR was shown, it is not merged. Review them, then try again.
+- Merging with administrator rights against the repository's rules is not offered. PRs that go through a merge queue have to be added to it on GitHub. Whether the branch is deleted afterwards is up to the repository's settings.
+- A comment you are writing is kept while you look at other items, but not after you quit.
+- If the connection is lost while a comment is being sent, Skysight can't tell whether it was posted. It says so, keeps what you wrote, and doesn't send it again by itself.
+- A merged or closed PR stays open in the details until you select another row. GitHub's search takes a while to catch up, so the list follows within about a minute.
+
 ## Keyboard shortcuts
 
-| Key                  | Action                                                                   |
-| -------------------- | ------------------------------------------------------------------------ |
-| `j` / `k` (or ↓ / ↑) | Move between rows                                                        |
-| `Enter` / `o`        | Open the selected row on GitHub                                          |
-| `i` / `p`            | Switch to Issues / PRs                                                   |
-| `Tab` / `Shift+Tab`  | Move to the tab (account or org) on the right / left                     |
-| `←` (list row)       | Move to the sidebar                                                      |
-| `→` (sidebar)        | Return to the list                                                       |
-| `↑` / `↓` (sidebar)  | Move between repositories to filter. `↑` at the top moves to the tab bar |
-| `Shift+P` (sidebar)  | Pin or unpin the selected repository                                     |
-| `←` / `→` (tab bar)  | Switch tabs. `↓` returns to the sidebar                                  |
-| `r`                  | Refresh the current section                                              |
-| `n`                  | Create an issue (in Issues)                                              |
-| `/`                  | Filter by title (`Esc` to close)                                         |
-| `c` / `⌘+Backspace`  | Clear the filter (`c` in the list, `⌘+Backspace` in the filter field)    |
-| `Esc`                | Clear the filter (in full screen, exiting full screen takes priority)    |
-| `?`                  | Show keyboard shortcuts (also via "KEYS ?" in the status bar)            |
-| `1`–`9`              | Filter by number (opens the filter field with `#digits`)                 |
+| Key                           | Action                                                                   |
+| ----------------------------- | ------------------------------------------------------------------------ |
+| `j` / `k` (or ↓ / ↑)          | Move between rows                                                        |
+| `Enter` / `o`                 | Open the selected row on GitHub                                          |
+| `i` / `p`                     | Switch to Issues / PRs                                                   |
+| `Tab` / `Shift+Tab`           | Move to the tab (account or org) on the right / left                     |
+| `Tab` / `Shift+Tab` (details) | Move between the buttons and the comment field                           |
+| `Enter` (button in details)   | Press the button                                                         |
+| `⌘+Enter` (comment)           | Send the comment                                                         |
+| `Esc` (details)               | Cancel merging, leave the comment field, or close the details            |
+| `←` (list row)                | Move to the sidebar                                                      |
+| `→` (sidebar)                 | Return to the list                                                       |
+| `↑` / `↓` (sidebar)           | Move between repositories to filter. `↑` at the top moves to the tab bar |
+| `Shift+P` (sidebar)           | Pin or unpin the selected repository                                     |
+| `←` / `→` (tab bar)           | Switch tabs. `↓` returns to the sidebar                                  |
+| `r`                           | Refresh the current section                                              |
+| `n`                           | Create an issue (in Issues)                                              |
+| `/`                           | Filter by title (`Esc` to close)                                         |
+| `c` / `⌘+Backspace`           | Clear the filter (`c` in the list, `⌘+Backspace` in the filter field)    |
+| `Esc`                         | Clear the filter (in full screen, exiting full screen takes priority)    |
+| `?`                           | Show keyboard shortcuts (also via "KEYS ?" in the status bar)            |
+| `1`–`9`                       | Filter by number (opens the filter field with `#digits`)                 |
 
 ## Contributing
 

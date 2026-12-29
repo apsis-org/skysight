@@ -1323,9 +1323,329 @@ pub async fn item_detail(
     parse_detail(&post(client, token, &body).await?)
 }
 
+// ---- What can be done with a PR (detail panel) ----
+
+/// Way to merge a PR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum MergeMethod {
+    Merge,
+    Squash,
+    Rebase,
+}
+
+/// Whether GitHub lets an open PR be merged without bypassing any rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum Mergeability {
+    /// Can be merged, though checks that aren't required may have failed or be running.
+    Ready,
+    /// GitHub is still working it out, or returned something unknown.
+    Unknown,
+    /// Its base branch uses a merge queue, which the app doesn't support.
+    Queue,
+    Draft,
+    Conflicting,
+    /// The base branch has commits that the PR must include first.
+    Behind,
+    /// The repository's rules aren't met (reviews, required checks, and so on).
+    Blocked,
+}
+
+/// Current state of a PR and what you can do with it. Fetched apart from `ItemDetail`, because `updatedAt` doesn't change
+/// when checks finish.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PrStatus {
+    /// `OPEN` / `CLOSED` / `MERGED`.
+    pub state: String,
+    pub is_draft: bool,
+    pub updated_at: String,
+    /// Latest commit. Passed back when merging, so commits pushed since then are never merged unseen.
+    pub head_oid: String,
+    /// Same values as `Item::review_decision`.
+    pub review_decision: Option<String>,
+    /// Same values as `Item::checks`.
+    pub checks: Option<String>,
+    /// Meaningful only while the PR is open.
+    pub mergeability: Mergeability,
+    /// Methods the repository allows.
+    pub merge_methods: Vec<MergeMethod>,
+    /// The method GitHub offers first.
+    pub default_merge_method: MergeMethod,
+    pub can_comment: bool,
+    /// Whether you have permission to merge PRs in the repository.
+    pub can_merge: bool,
+    pub can_close: bool,
+    pub can_reopen: bool,
+}
+
+/// Fields of a `PullRequest` that `PrStatusNode` reads.
+pub const PR_STATUS_FIELDS: &str = r"
+state isDraft locked updatedAt headRefOid reviewDecision
+mergeable mergeStateStatus isMergeQueueEnabled isInMergeQueue
+viewerCanClose viewerCanReopen
+statusCheckRollup { state }
+repository {
+  isArchived viewerPermission
+  mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed viewerDefaultMergeMethod
+}
+";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrStatusNode {
+    state: String,
+    is_draft: bool,
+    locked: bool,
+    updated_at: String,
+    head_ref_oid: String,
+    review_decision: Option<String>,
+    mergeable: String,
+    merge_state_status: String,
+    is_merge_queue_enabled: bool,
+    is_in_merge_queue: bool,
+    viewer_can_close: bool,
+    viewer_can_reopen: bool,
+    status_check_rollup: Option<StatusCheckRollup>,
+    repository: MergeSettings,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MergeSettings {
+    is_archived: bool,
+    viewer_permission: Option<String>,
+    merge_commit_allowed: bool,
+    squash_merge_allowed: bool,
+    rebase_merge_allowed: bool,
+    viewer_default_merge_method: MergeMethod,
+}
+
+impl PrStatusNode {
+    fn mergeability(&self) -> Mergeability {
+        if self.is_merge_queue_enabled || self.is_in_merge_queue {
+            return Mergeability::Queue;
+        }
+        if self.is_draft {
+            return Mergeability::Draft;
+        }
+        match (self.mergeable.as_str(), self.merge_state_status.as_str()) {
+            ("CONFLICTING", _) | (_, "DIRTY") => Mergeability::Conflicting,
+            ("MERGEABLE", "CLEAN" | "HAS_HOOKS" | "UNSTABLE") => Mergeability::Ready,
+            ("MERGEABLE", "BEHIND") => Mergeability::Behind,
+            ("MERGEABLE", "BLOCKED") => Mergeability::Blocked,
+            ("MERGEABLE", "DRAFT") => Mergeability::Draft,
+            _ => Mergeability::Unknown,
+        }
+    }
+}
+
+impl From<PrStatusNode> for PrStatus {
+    fn from(node: PrStatusNode) -> Self {
+        let mergeability = node.mergeability();
+        let repository = node.repository;
+        let writable = !repository.is_archived;
+        let can_write = writable
+            && matches!(
+                repository.viewer_permission.as_deref(),
+                Some("ADMIN" | "MAINTAIN" | "WRITE")
+            );
+        let is_open = node.state == "OPEN";
+        PrStatus {
+            can_comment: writable && (!node.locked || can_write),
+            can_merge: can_write && is_open,
+            // GitHub also returns `true` for PRs that are already closed or merged.
+            can_close: writable && is_open && node.viewer_can_close,
+            can_reopen: writable && node.state == "CLOSED" && node.viewer_can_reopen,
+            state: node.state,
+            is_draft: node.is_draft,
+            updated_at: node.updated_at,
+            head_oid: node.head_ref_oid,
+            review_decision: node.review_decision,
+            checks: node.status_check_rollup.map(|rollup| rollup.state),
+            mergeability,
+            merge_methods: [
+                (repository.merge_commit_allowed, MergeMethod::Merge),
+                (repository.squash_merge_allowed, MergeMethod::Squash),
+                (repository.rebase_merge_allowed, MergeMethod::Rebase),
+            ]
+            .into_iter()
+            .filter_map(|(allowed, method)| allowed.then_some(method))
+            .collect(),
+            default_merge_method: repository.viewer_default_merge_method,
+        }
+    }
+}
+
+/// Request that reads the status of a PR by ID (GraphQL node ID).
+pub fn pr_status_request(id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "query": format!("query ($id: ID!) {{ node(id: $id) {{ ... on PullRequest {{ {PR_STATUS_FIELDS} }} }} }}"),
+        "variables": { "id": id },
+    })
+}
+
+pub fn parse_pr_status(body: &str) -> Result<PrStatus, AppError> {
+    #[derive(Deserialize)]
+    struct Data {
+        node: Option<PrStatusNode>,
+    }
+    GenericResponse::<Data>::parse(body)?.into_data(|data| data.node.map(PrStatus::from))
+}
+
+/// Fetches the status of one PR.
+pub async fn pr_status(
+    client: &reqwest::Client,
+    token: &str,
+    id: &str,
+) -> Result<PrStatus, AppError> {
+    parse_pr_status(&post(client, token, &pr_status_request(id)).await?)
+}
+
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    /// A PR as GitHub returns it: open and ready to be merged, except for `changes`.
+    pub fn pr_node(changes: serde_json::Value) -> serde_json::Value {
+        let mut node = serde_json::json!({
+            "state": "OPEN",
+            "isDraft": false,
+            "locked": false,
+            "updatedAt": "2026-12-01T00:00:00Z",
+            "headRefOid": "abc",
+            "reviewDecision": null,
+            "mergeable": "MERGEABLE",
+            "mergeStateStatus": "CLEAN",
+            "isMergeQueueEnabled": false,
+            "isInMergeQueue": false,
+            "viewerCanClose": true,
+            "viewerCanReopen": false,
+            "statusCheckRollup": { "state": "SUCCESS" },
+            "repository": {
+                "isArchived": false,
+                "viewerPermission": "WRITE",
+                "mergeCommitAllowed": true,
+                "squashMergeAllowed": true,
+                "rebaseMergeAllowed": false,
+                "viewerDefaultMergeMethod": "SQUASH",
+            },
+        });
+        for (key, value) in changes.as_object().unwrap() {
+            match value.as_object() {
+                Some(nested) if key == "repository" => {
+                    for (key, value) in nested {
+                        node["repository"][key] = value.clone();
+                    }
+                }
+                _ => node[key] = value.clone(),
+            }
+        }
+        node
+    }
+
+    pub fn pr_status_body(changes: serde_json::Value) -> String {
+        serde_json::json!({ "data": { "node": pr_node(changes) } }).to_string()
+    }
+
+    fn status(changes: serde_json::Value) -> PrStatus {
+        parse_pr_status(&pr_status_body(changes)).unwrap()
+    }
+
+    #[test]
+    fn parses_pr_status() {
+        assert_eq!(
+            status(serde_json::json!({})),
+            PrStatus {
+                state: "OPEN".into(),
+                is_draft: false,
+                updated_at: "2026-12-01T00:00:00Z".into(),
+                head_oid: "abc".into(),
+                review_decision: None,
+                checks: Some("SUCCESS".into()),
+                mergeability: Mergeability::Ready,
+                merge_methods: vec![MergeMethod::Merge, MergeMethod::Squash],
+                default_merge_method: MergeMethod::Squash,
+                can_comment: true,
+                can_merge: true,
+                can_close: true,
+                can_reopen: false,
+            }
+        );
+        assert_eq!(
+            status(serde_json::json!({ "statusCheckRollup": null })).checks,
+            None
+        );
+        let missing = r#"{"data":{"node":null},"errors":[{"message":"Could not resolve"}]}"#;
+        assert!(
+            matches!(parse_pr_status(missing), Err(AppError::Query(m)) if m == "Could not resolve")
+        );
+    }
+
+    #[test]
+    fn tells_why_a_pr_cannot_be_merged() {
+        let cases = [
+            ("MERGEABLE", "CLEAN", Mergeability::Ready),
+            ("MERGEABLE", "HAS_HOOKS", Mergeability::Ready),
+            // Checks that aren't required failed or are running.
+            ("MERGEABLE", "UNSTABLE", Mergeability::Ready),
+            ("MERGEABLE", "BLOCKED", Mergeability::Blocked),
+            ("MERGEABLE", "BEHIND", Mergeability::Behind),
+            ("MERGEABLE", "UNKNOWN", Mergeability::Unknown),
+            ("MERGEABLE", "SOMETHING_NEW", Mergeability::Unknown),
+            ("UNKNOWN", "CLEAN", Mergeability::Unknown),
+            ("CONFLICTING", "DIRTY", Mergeability::Conflicting),
+            ("CONFLICTING", "BLOCKED", Mergeability::Conflicting),
+        ];
+        for (mergeable, state, expected) in cases {
+            let status =
+                status(serde_json::json!({ "mergeable": mergeable, "mergeStateStatus": state }));
+            assert_eq!(status.mergeability, expected, "{mergeable} {state}");
+        }
+        let draft = status(serde_json::json!({ "isDraft": true, "mergeStateStatus": "DRAFT" }));
+        assert_eq!(draft.mergeability, Mergeability::Draft);
+        for queue in ["isMergeQueueEnabled", "isInMergeQueue"] {
+            let queued = status(serde_json::json!({ queue: true }));
+            assert_eq!(queued.mergeability, Mergeability::Queue);
+        }
+    }
+
+    #[test]
+    fn offers_only_what_is_permitted() {
+        let can = |changes| {
+            let s = status(changes);
+            (s.can_comment, s.can_merge, s.can_close, s.can_reopen)
+        };
+        // Someone else's repository.
+        assert_eq!(
+            can(serde_json::json!({
+                "viewerCanClose": false, "repository": { "viewerPermission": "READ" },
+            })),
+            (true, false, false, false)
+        );
+        // Only those who can write comment on a locked conversation.
+        assert_eq!(
+            can(serde_json::json!({
+                "locked": true, "repository": { "viewerPermission": "TRIAGE" },
+            })),
+            (false, false, true, false)
+        );
+        assert!(can(serde_json::json!({ "locked": true })).0);
+        assert_eq!(
+            can(serde_json::json!({ "state": "CLOSED", "viewerCanReopen": true })),
+            (true, false, false, true)
+        );
+        // GitHub says that merged PRs can be closed.
+        assert_eq!(
+            can(serde_json::json!({ "state": "MERGED" })),
+            (true, false, false, false)
+        );
+        assert_eq!(
+            can(serde_json::json!({ "repository": { "isArchived": true } })),
+            (false, false, false, false)
+        );
+    }
 
     const FIXTURE: &str = include_str!("../tests/fixtures/search_mixed.json");
 

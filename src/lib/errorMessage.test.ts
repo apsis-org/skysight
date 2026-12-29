@@ -9,6 +9,14 @@ describe("errorMessage", () => {
     expect(unknown).toContain("may have been created");
     expect(unknown).toContain("Check GitHub");
   });
+
+  it("tells a refused comment from one that may have been posted", () => {
+    const refused = errorMessage({ kind: "prAction", message: "Conversation is locked" });
+    const unknown = errorMessage({ kind: "maybeCommented", message: "timed out" });
+    expect(refused).toContain("Conversation is locked");
+    expect(unknown).toContain("may have been posted");
+    expect(unknown).toContain("timed out");
+  });
 });
 
 describe("loadErrorMessage", () => {

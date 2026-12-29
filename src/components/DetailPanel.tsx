@@ -1,19 +1,33 @@
-import { type MouseEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type MouseEvent,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   type AppError,
   type Comment_Serialize as Comment,
   type ItemDetail_Serialize as ItemDetail,
   type Item_Serialize as Item,
   type Person_Serialize as Person,
+  type PrAction,
   type ReviewThread_Serialize as ReviewThread,
   commands,
 } from "../bindings";
+import { rememberPrStatus, usePrStatus } from "../hooks/usePrStatus";
 import { errorMessage } from "../lib/errorMessage";
 import { sanitizeHtml } from "../lib/html";
 import { linkedTone, stateLabel } from "../lib/linked";
+import { withStatus } from "../lib/prActions";
+import { getPrWork, subscribePrWork, updatePrWork } from "../lib/prWork";
 import { relativeAgo } from "../lib/relativeTime";
 import { Avatar } from "./Avatar";
 import { ChipOverflow } from "./ChipOverflow";
+import { CommentForm } from "./CommentForm";
 import { CloseIcon, ExternalIcon, StateIcon } from "./Icons";
 import {
   REVIEWER_STATE_LABEL,
@@ -24,57 +38,68 @@ import {
   statusChips,
 } from "./ItemRow";
 import { LabelList } from "./LabelList";
+import { PrActions } from "./PrActions";
 
 /** Number of fetched details to keep, so moving between rows doesn't refetch (memory only). */
 const CACHE_LIMIT = 100;
 /** Don't fetch while moving quickly through rows with j / k; fetch once it settles (ms). */
 const FETCH_DELAY = 150;
 
-const cache = new Map<string, ItemDetail>();
+/** Latest detail of each item, and the item's updated time it was fetched for (`null` if it has to be refetched anyway). */
+const cache = new Map<string, { updatedAt: string | null; detail: ItemDetail }>();
 
-/** Include the updated time in the key so it refetches when updated on GitHub. */
-function cacheKey(item: Item): string {
-  return `${item.id}@${item.updatedAt}`;
-}
-
-function remember(key: string, detail: ItemDetail) {
-  cache.delete(key);
-  cache.set(key, detail);
+function remember(id: string, updatedAt: string, detail: ItemDetail) {
+  cache.delete(id);
+  cache.set(id, { updatedAt, detail });
   if (cache.size > CACHE_LIMIT) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);
   }
 }
 
-type Loaded = { key: string; detail: ItemDetail | null; error: AppError | null };
+/** Refetch the detail the next time it is shown. Until then, what was fetched is still shown. */
+function expireDetail(id: string) {
+  const cached = cache.get(id);
+  if (cached) cache.set(id, { ...cached, updatedAt: null });
+}
 
-/** Fetch a row's body and comments. `detail` is `null` until done. */
-function useItemDetail(item: Item): Loaded {
-  const key = cacheKey(item);
-  const [loaded, setLoaded] = useState<Loaded>({ key: "", detail: null, error: null });
+/**
+ * Fetch a row's body and comments, again when it was updated on GitHub, and when `reloads` changes after `expireDetail`.
+ * `detail` is `null` until fetched for the first time.
+ */
+function useItemDetail(
+  { id, updatedAt }: Item,
+  reloads: number,
+): { detail: ItemDetail | null; error: AppError | null } {
+  const key = `${id}@${updatedAt}#${reloads}`;
+  const [loaded, setLoaded] = useState<{ key: string; error: AppError | null }>({
+    key: "",
+    error: null,
+  });
 
   useEffect(() => {
-    if (cache.has(key)) return;
+    if (cache.get(id)?.updatedAt === updatedAt) return;
     let cancelled = false;
     const timer = window.setTimeout(async () => {
-      const result = await commands.getItemDetail(item.id);
+      const result = await commands.getItemDetail(id);
       if (cancelled) return;
       if (result.status === "ok") {
-        remember(key, result.data);
-        setLoaded({ key, detail: result.data, error: null });
+        remember(id, updatedAt, result.data);
+        setLoaded({ key, error: null });
       } else {
-        setLoaded({ key, detail: null, error: result.error });
+        setLoaded({ key, error: result.error });
       }
     }, FETCH_DELAY);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [key, item.id]);
+  }, [key, id, updatedAt]);
 
-  const cached = cache.get(key);
-  if (cached) return { key, detail: cached, error: null };
-  return loaded.key === key ? loaded : { key, detail: null, error: null };
+  return {
+    detail: cache.get(id)?.detail ?? null,
+    error: loaded.key === key ? loaded.error : null,
+  };
 }
 
 /** Body / comment HTML rendered by GitHub. */
@@ -224,14 +249,20 @@ function Field({ name, children }: { name: string; children: ReactNode }) {
 /**
  * Details of the selected issue / PR, shown to the right of the list. Body and comments are fetched from GitHub when opened.
  * Links inside are never opened in the app; only github.com links open in the browser.
+ * PRs can also be commented on, merged, closed and reopened here.
  */
 export function DetailPanel({
-  item,
+  owner,
+  item: row,
   now,
   onClose,
   onOpenUrl,
   onFocusList,
+  onChangeState,
 }: {
+  /** Tab the item is shown in. Its lists are refetched after changing a PR. */
+  owner: string;
+  /** The row in the list. May be older than what is shown here. */
   item: Item;
   now: Date;
   onClose: () => void;
@@ -239,14 +270,42 @@ export function DetailPanel({
   onOpenUrl: (url: string) => void;
   /** Return focus to the selected row in the list (on ← inside the panel). */
   onFocusList: () => void;
+  /** The PR is about to be merged, closed or reopened, which may remove its row from the list. */
+  onChangeState: () => void;
 }) {
-  const { detail, error } = useItemDetail(item);
+  /** Incremented to read the PR again. */
+  const [reloads, reload] = useReducer((n: number) => n + 1, 0);
+  const { status: prStatus, error: statusError, checking } = usePrStatus(row, reloads);
+  const item = withStatus(row, prStatus);
+  const { detail, error } = useItemDetail(item, reloads);
+  const work = useSyncExternalStore(subscribePrWork, () => getPrWork(row.id));
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // When switching to another row, start reading from the top.
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: 0 });
   }, [item.id]);
+
+  /** Send an action for the PR. Another row may be shown by the time it finishes, so its outcome is kept per PR. */
+  const run = async (action: PrAction) => {
+    const { id } = row;
+    // Read directly, since a second click can come before the button is redrawn.
+    if (getPrWork(id).sending !== null) return;
+    updatePrWork(id, { sending: action.kind, failure: null });
+    if (action.kind !== "comment") onChangeState();
+    const result = await commands.runPrAction(owner, id, action);
+    if (result.status === "ok") {
+      if (result.data) rememberPrStatus(id, result.data);
+      expireDetail(id);
+      updatePrWork(id, { sending: null, ...(action.kind === "comment" && { draft: "" }) });
+    } else {
+      // The comment may have been posted, so show the conversation as it is now.
+      if (result.error.kind === "maybeCommented") expireDetail(id);
+      updatePrWork(id, { sending: null, failure: { action: action.kind, error: result.error } });
+    }
+    reload();
+  };
+  const commentFailed = work.failure?.action === "comment";
 
   /** Links in the body. Prevent navigating to the target, and open only github.com links. */
   const onClickLink = (event: MouseEvent<HTMLDivElement>) => {
@@ -406,6 +465,20 @@ export function DetailPanel({
             {item.milestone && <Field name="Milestone">{item.milestone}</Field>}
           </dl>
 
+          {item.isPullRequest && (
+            <PrActions
+              status={prStatus}
+              loadError={statusError}
+              checking={checking}
+              baseRef={item.baseRef}
+              sending={work.sending}
+              error={commentFailed ? null : (work.failure?.error ?? null)}
+              onRun={run}
+              onRecheck={reload}
+              onOpenInGitHub={() => onOpenUrl(item.url)}
+            />
+          )}
+
           <section className="detail-thread" aria-label="Conversation">
             <h3 className="detail-thread-heading">
               Conversation
@@ -419,13 +492,13 @@ export function DetailPanel({
                 )}
               </span>
             </h3>
-            {error ? (
+            {error && (
               <p className="detail-error" role="alert">
                 {errorMessage(error)}
               </p>
-            ) : !detail ? (
-              <PostSkeleton />
-            ) : (
+            )}
+            {!detail && !error && <PostSkeleton />}
+            {detail && (
               <div className="detail-thread-list">
                 <Post
                   author={item.author}
@@ -453,6 +526,18 @@ export function DetailPanel({
               </div>
             )}
           </section>
+
+          {/* Outside the conversation, so it stays while the conversation loads. */}
+          {item.isPullRequest && (prStatus?.canComment || work.draft !== "") && (
+            <CommentForm
+              id={item.id}
+              draft={work.draft}
+              allowed={prStatus?.canComment ?? false}
+              sending={work.sending}
+              error={commentFailed ? (work.failure?.error ?? null) : null}
+              onRun={run}
+            />
+          )}
         </div>
       </div>
     </aside>

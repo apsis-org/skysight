@@ -29,10 +29,13 @@ export function isTyping(target: EventTarget | null): boolean {
 /** Menu and column filter popups. Inside them, Tab / ← / Esc are left to the popup. */
 const POPOVER = '.menu, [role="dialog"]';
 
-/** Whether Tab switches tabs rather than moving focus (shared with `useFocusWrap`). */
+/** Whether the key is left to a text field or a popup (shared with `useFocusWrap`). If not, Tab switches tabs, except in the detail panel. */
 export function tabSwitchesSection(target: EventTarget | null): boolean {
   return !isTyping(target) && !(target instanceof Element && target.closest(POPOVER));
 }
+
+/** A control in the detail panel, which Enter presses. */
+const DETAIL_CONTROL = ".detail :is(button, a, summary)";
 
 /** Window-wide key bindings. Does nothing while `enabled` is `false` (e.g. while a dialog is open). */
 export function useKeyboard(onAction: (action: KeyAction) => void, enabled = true) {
@@ -50,6 +53,13 @@ export function useKeyboard(onAction: (action: KeyAction) => void, enabled = tru
         (event.key === "ArrowUp" || event.key === "ArrowDown") &&
         event.target instanceof Element &&
         event.target.closest(".detail-scroll")
+      )
+        return;
+      // On a control in the detail panel, Enter presses it instead of opening the item in GitHub.
+      if (
+        action.kind === "openDetail" &&
+        event.target instanceof Element &&
+        event.target.closest(DETAIL_CONTROL)
       )
         return;
       // Inside a popup, Tab (switch tabs), ← (move to the sidebar), and Esc (clear filters) are left to the popup.

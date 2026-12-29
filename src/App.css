@@ -3343,6 +3343,91 @@ kbd {
   text-transform: none;
 }
 
+/* What can be done with a PR: buttons, and below them why it can't be merged or what to know before merging. */
+.pr-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 22px;
+}
+
+.pr-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pr-actions .picker-button,
+.comment-form .picker-button {
+  height: 30px;
+  font-size: 13px;
+}
+
+.picker-button[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.pr-actions-question {
+  font-size: 13px;
+}
+
+.pr-actions-method {
+  height: 30px;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+}
+
+.pr-actions-method option {
+  background: var(--raised);
+  color: var(--fg);
+}
+
+.pr-actions-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.pr-actions-note.warning {
+  color: var(--pending);
+}
+
+.pr-actions-note.error-text {
+  color: var(--error-fg);
+}
+
+.pr-actions .detail-error,
+.comment-form .detail-error {
+  margin: 0;
+}
+
+/* Aligned with the cards of the conversation above it. */
+.comment-form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  margin: 16px 0 0 40px;
+}
+
+.comment-form .new-issue-body {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 84px;
+}
+
+.comment-form .detail-error {
+  width: 100%;
+  box-sizing: border-box;
+}
+
 /* Connect the post avatars with a vertical line on the left (so the conversation can be followed top to bottom). */
 .detail-thread-list {
   position: relative;

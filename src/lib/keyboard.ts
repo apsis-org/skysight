@@ -80,6 +80,12 @@ export function moveSelection(current: number, delta: 1 | -1, length: number): n
   return Math.min(length - 1, Math.max(0, current + delta));
 }
 
+/** Like `moveSelection`, when the selected row disappeared from `index`: down selects the row that took its place, up the one above. */
+export function moveFromRemoved(index: number, delta: 1 | -1, length: number): number {
+  if (length === 0) return -1;
+  return Math.min(length - 1, Math.max(0, delta > 0 ? index : index - 1));
+}
+
 /** The position `delta` away from `current`, wrapping around past the ends (for tab switching). */
 export function cycleIndex(current: number, delta: 1 | -1, length: number): number {
   if (length === 0) return -1;

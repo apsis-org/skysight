@@ -9,7 +9,7 @@ const GROUPS: readonly { title: string; items: readonly { keys: string[]; label:
   {
     title: "Anywhere",
     items: [
-      { keys: ["Tab", "⇧ Tab"], label: "Next / previous tab" },
+      { keys: ["Tab", "⇧ Tab"], label: "Next / previous tab (outside details)" },
       { keys: ["i", "p"], label: "Show issues / PRs" },
       { keys: ["r"], label: "Refresh" },
       { keys: ["?"], label: "Show or hide this list" },
@@ -34,8 +34,10 @@ const GROUPS: readonly { title: string; items: readonly { keys: string[]; label:
       { keys: ["↓", "↑"], label: "Scroll" },
       { keys: ["←"], label: "Back to list" },
       { keys: ["j", "k"], label: "Next / previous row" },
-      { keys: ["Enter"], label: "Open in GitHub" },
-      { keys: ["Esc"], label: "Close details" },
+      { keys: ["Tab", "⇧ Tab"], label: "Next / previous button or field" },
+      { keys: ["Enter"], label: "Press the button, or open in GitHub" },
+      { keys: ["⌘ Enter"], label: "Send the comment" },
+      { keys: ["Esc"], label: "Cancel merging, leave the comment, or close" },
     ],
   },
   {

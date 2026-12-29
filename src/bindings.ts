@@ -16,6 +16,13 @@ export const commands = {
 	listRepos: (owner: string, options?: InvokeOptions) => typedError<RepoInfo[], AppError>(__TAURI_INVOKE("list_repos", { owner }, options)),
 	/**  Body and comments of one issue / PR (shown in the detail panel). `id` is the row's `id` in the list (GraphQL node ID). */
 	getItemDetail: (id: string, options?: InvokeOptions) => typedError<ItemDetail_Serialize, AppError>(__TAURI_INVOKE("get_item_detail", { id }, options)),
+	/**  Current state of a PR and what you can do with it. `id` is the row's `id` in the list (GraphQL node ID). */
+	getPrStatus: (id: string, options?: InvokeOptions) => typedError<PrStatus_Serialize, AppError>(__TAURI_INVOKE("get_pr_status", { id }, options)),
+	/**
+	 *  Comments on, merges, closes or reopens a PR. `owner` is the tab whose PR lists are then refetched until they show the
+	 *  change (notified via `section-updated`). Returns the PR's status after the change, or `null` if it could not be read.
+	 */
+	runPrAction: (owner: string, id: string, action: PrAction, options?: InvokeOptions) => typedError<PrStatus_Serialize | null, AppError>(__TAURI_INVOKE("run_pr_action", { owner, id, action }, options)),
 	/**
 	 *  Sets up a tab that has no views yet: makes its first issue view and PR view from the chosen repositories and filters,
 	 *  saves them to the config file, and starts fetching. Results are notified via `section-updated`.
@@ -99,6 +106,12 @@ export type AppError =
 { kind: "createIssue"; message: string } | 
 /**  Creating an issue was sent, but the reply doesn't tell whether it worked (connection lost, timeout, 5xx, unreadable). */
 { kind: "maybeCreated"; message: string } | 
+/**  GitHub refused a comment, merge, close or reopen of a PR, or could not be reached. Nothing was changed. */
+{ kind: "prAction"; message: string } | 
+/**  A comment was sent, but the reply doesn't tell whether it was posted. */
+{ kind: "maybeCommented"; message: string } | 
+/**  A merge, close or reopen was sent, but neither the reply nor the PR's state afterwards could be read. */
+{ kind: "prOutcomeUnknown"; message: string } | 
 /**  The token lacks the `project` scope, which changing projects needs (`read:project` is not enough). */
 { kind: "missingProjectScope" } | 
 /**  Tried to open a URL that is not allowed. */
@@ -434,6 +447,22 @@ export type LinkedItem = {
 	repository: string,
 };
 
+/**  Way to merge a PR. */
+export type MergeMethod = "MERGE" | "SQUASH" | "REBASE";
+
+/**  Whether GitHub lets an open PR be merged without bypassing any rules. */
+export type Mergeability = 
+/**  Can be merged, though checks that aren't required may have failed or be running. */
+"ready" | 
+/**  GitHub is still working it out, or returned something unknown. */
+"unknown" | 
+/**  Its base branch uses a merge queue, which the app doesn't support. */
+"queue" | "draft" | "conflicting" | 
+/**  The base branch has commits that the PR must include first. */
+"behind" | 
+/**  The repository's rules aren't met (reviews, required checks, and so on). */
+"blocked";
+
 /**  What was entered for a new issue. */
 export type NewIssue = NewIssue_Serialize | NewIssue_Deserialize;
 
@@ -476,6 +505,75 @@ export type Person_Serialize = {
 	login: string,
 	/**  Avatar image URL (`avatars.githubusercontent.com`). */
 	avatarUrl: string | null,
+};
+
+/**  What to do with a PR. */
+export type PrAction = 
+/**  `body` is Markdown. */
+{ kind: "comment"; body: string } | 
+/**  `head_oid` is the latest commit shown to the user. GitHub refuses to merge if others were pushed since. */
+{ kind: "merge"; method: MergeMethod; headOid: string } | { kind: "close" } | { kind: "reopen" };
+
+/**
+ *  Current state of a PR and what you can do with it. Fetched apart from `ItemDetail`, because `updatedAt` doesn't change
+ *  when checks finish.
+ */
+export type PrStatus = PrStatus_Serialize | PrStatus_Deserialize;
+
+/**
+ *  Current state of a PR and what you can do with it. Fetched apart from `ItemDetail`, because `updatedAt` doesn't change
+ *  when checks finish.
+ */
+export type PrStatus_Deserialize = {
+	/**  `OPEN` / `CLOSED` / `MERGED`. */
+	state: string,
+	isDraft: boolean,
+	updatedAt: string,
+	/**  Latest commit. Passed back when merging, so commits pushed since then are never merged unseen. */
+	headOid: string,
+	/**  Same values as `Item::review_decision`. */
+	reviewDecision?: string | null,
+	/**  Same values as `Item::checks`. */
+	checks?: string | null,
+	/**  Meaningful only while the PR is open. */
+	mergeability: Mergeability,
+	/**  Methods the repository allows. */
+	mergeMethods: MergeMethod[],
+	/**  The method GitHub offers first. */
+	defaultMergeMethod: MergeMethod,
+	canComment: boolean,
+	/**  Whether you have permission to merge PRs in the repository. */
+	canMerge: boolean,
+	canClose: boolean,
+	canReopen: boolean,
+};
+
+/**
+ *  Current state of a PR and what you can do with it. Fetched apart from `ItemDetail`, because `updatedAt` doesn't change
+ *  when checks finish.
+ */
+export type PrStatus_Serialize = {
+	/**  `OPEN` / `CLOSED` / `MERGED`. */
+	state: string,
+	isDraft: boolean,
+	updatedAt: string,
+	/**  Latest commit. Passed back when merging, so commits pushed since then are never merged unseen. */
+	headOid: string,
+	/**  Same values as `Item::review_decision`. */
+	reviewDecision: string | null,
+	/**  Same values as `Item::checks`. */
+	checks: string | null,
+	/**  Meaningful only while the PR is open. */
+	mergeability: Mergeability,
+	/**  Methods the repository allows. */
+	mergeMethods: MergeMethod[],
+	/**  The method GitHub offers first. */
+	defaultMergeMethod: MergeMethod,
+	canComment: boolean,
+	/**  Whether you have permission to merge PRs in the repository. */
+	canMerge: boolean,
+	canClose: boolean,
+	canReopen: boolean,
 };
 
 /**  A GitHub Projects project the issue belongs to (name only). */

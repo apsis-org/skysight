@@ -1,0 +1,414 @@
+//! Commenting on, merging, closing and reopening a PR.
+
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+use crate::auth;
+use crate::error::AppError;
+use crate::github::{
+    self, GraphQlError, MergeMethod, PR_STATUS_FIELDS, PrStatus, PrStatusNode, Reply, SendError,
+};
+
+/// What to do with a PR.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum PrAction {
+    /// `body` is Markdown.
+    Comment {
+        body: String,
+    },
+    /// `head_oid` is the latest commit shown to the user. GitHub refuses to merge if others were pushed since.
+    Merge {
+        method: MergeMethod,
+        head_oid: String,
+    },
+    Close,
+    Reopen,
+}
+
+/// Waits before each time the PR is read again, when the reply doesn't tell whether its state changed.
+const CONFIRM_AFTER: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
+
+impl PrAction {
+    /// The PR's state once this is done. `None` if it doesn't change the state.
+    fn wanted_state(&self) -> Option<&'static str> {
+        match self {
+            PrAction::Comment { .. } => None,
+            PrAction::Merge { .. } => Some("MERGED"),
+            PrAction::Close => Some("CLOSED"),
+            PrAction::Reopen => Some("OPEN"),
+        }
+    }
+
+    fn request(&self, id: &str) -> serde_json::Value {
+        let (input_type, mutation, pr, input) = match self {
+            PrAction::Comment { body } => (
+                "AddCommentInput",
+                "addComment",
+                "subject",
+                serde_json::json!({ "subjectId": id, "body": body }),
+            ),
+            PrAction::Merge { method, head_oid } => (
+                "MergePullRequestInput",
+                "mergePullRequest",
+                "pullRequest",
+                serde_json::json!({
+                    "pullRequestId": id, "mergeMethod": method, "expectedHeadOid": head_oid,
+                }),
+            ),
+            PrAction::Close => (
+                "ClosePullRequestInput",
+                "closePullRequest",
+                "pullRequest",
+                serde_json::json!({ "pullRequestId": id }),
+            ),
+            PrAction::Reopen => (
+                "ReopenPullRequestInput",
+                "reopenPullRequest",
+                "pullRequest",
+                serde_json::json!({ "pullRequestId": id }),
+            ),
+        };
+        serde_json::json!({
+            "query": format!(
+                "mutation ($input: {input_type}!) {{ done: {mutation}(input: $input) {{ \
+                 pr: {pr} {{ ... on PullRequest {{ {PR_STATUS_FIELDS} }} }} }} }}"
+            ),
+            "variables": { "input": input },
+        })
+    }
+}
+
+/// Reads the reply to an action. `Ok(None)` if it was done but the PR's status can't be read. Errors tell whether GitHub
+/// refused it (`PrAction`), or it may have been done anyway (`PrOutcomeUnknown`).
+fn parse_done(body: &str) -> Result<Option<PrStatus>, AppError> {
+    #[derive(Deserialize)]
+    struct Done {
+        /// Read separately, so that failing to read it isn't taken for a failed action.
+        pr: Option<serde_json::Value>,
+    }
+    #[derive(Deserialize)]
+    struct Data {
+        done: Option<Done>,
+    }
+    #[derive(Deserialize)]
+    struct Response {
+        data: Option<Data>,
+        #[serde(default)]
+        errors: Vec<GraphQlError>,
+    }
+    let response: Response = serde_json::from_str(body)
+        .map_err(|e| AppError::PrOutcomeUnknown(format!("Cannot read the response: {e}")))?;
+    // Checked before the errors, which may be only about reading the PR afterwards.
+    if let Some(done) = response.data.and_then(|data| data.done) {
+        return Ok(done
+            .pr
+            .and_then(|pr| serde_json::from_value::<PrStatusNode>(pr).ok())
+            .map(PrStatus::from));
+    }
+    Err(match response.errors.into_iter().next() {
+        // Refusals have a type (e.g. `UNPROCESSABLE`). Failures inside GitHub, such as timeouts, don't.
+        Some(error) if error.kind.is_some() => AppError::PrAction(error.message),
+        Some(error) => AppError::PrOutcomeUnknown(error.message),
+        None => AppError::PrOutcomeUnknown("The response has no result".into()),
+    })
+}
+
+fn action_error(error: SendError) -> AppError {
+    match error {
+        SendError::NotSent(message) => {
+            AppError::PrAction(format!("Cannot connect to GitHub ({message})"))
+        }
+        SendError::Interrupted(message) => AppError::PrOutcomeUnknown(message),
+        SendError::Status(status, _) if status.is_server_error() => {
+            AppError::PrOutcomeUnknown(format!("GitHub returned {status}"))
+        }
+        SendError::Status(status, text) => {
+            AppError::PrAction(format!("GitHub returned {status}: {text}"))
+        }
+        // Not carried out, so it is safe to retry with another token.
+        SendError::Unauthorized => error.into(),
+    }
+}
+
+/// Runs an action on the PR `id` (GraphQL node ID) and returns its status afterwards (`None` if it could not be read).
+/// The action is sent only once. If the reply doesn't tell whether it was done, the PR's state decides; a comment doesn't
+/// change the state, so that is reported as `MaybeCommented`.
+pub async fn run<G, GFut, S, SFut, W, WFut>(
+    id: &str,
+    action: &PrAction,
+    get_token: G,
+    invalidate_token: impl Fn() -> Result<(), AppError>,
+    send: S,
+    wait: W,
+) -> Result<Option<PrStatus>, AppError>
+where
+    G: Fn() -> GFut,
+    GFut: Future<Output = Result<String, AppError>>,
+    S: Fn(String, serde_json::Value) -> SFut,
+    SFut: Future<Output = Result<Reply, SendError>>,
+    W: Fn(Duration) -> WFut,
+    WFut: Future<Output = ()>,
+{
+    let request = action.request(id);
+    let done = auth::with_token(&get_token, &invalidate_token, |token| {
+        let sending = send(token, request.clone());
+        async move { parse_done(&sending.await.map_err(action_error)?.body) }
+    })
+    .await;
+
+    let Some(wanted) = action.wanted_state() else {
+        return done.map_err(|error| match error {
+            AppError::PrOutcomeUnknown(message) => AppError::MaybeCommented(message),
+            error => error,
+        });
+    };
+    let reason = match done {
+        Ok(Some(status)) if status.state == wanted => return Ok(Some(status)),
+        Ok(_) => "The response doesn't show the change".to_string(),
+        Err(AppError::PrOutcomeUnknown(message)) => message,
+        Err(error) => return Err(error),
+    };
+
+    let mut state = None;
+    for delay in CONFIRM_AFTER {
+        wait(delay).await;
+        let read = auth::with_token(&get_token, &invalidate_token, |token| {
+            let sending = send(token, github::pr_status_request(id));
+            async move { github::parse_pr_status(&sending.await?.body) }
+        })
+        .await;
+        match read {
+            Ok(status) if status.state == wanted => return Ok(Some(status)),
+            Ok(status) => state = Some(status.state.to_lowercase()),
+            // Don't rely on what was read earlier.
+            Err(_) => state = None,
+        }
+    }
+    Err(match state {
+        Some(state) => AppError::PrAction(format!("The PR is still {state}. ({reason})")),
+        None => AppError::PrOutcomeUnknown(reason),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+
+    use reqwest::StatusCode;
+    use serde_json::json;
+
+    use super::*;
+    use crate::github::tests::{pr_node, pr_status_body};
+
+    fn merge() -> PrAction {
+        PrAction::Merge {
+            method: MergeMethod::Squash,
+            head_oid: "abc".into(),
+        }
+    }
+
+    fn comment() -> PrAction {
+        PrAction::Comment { body: "Hi".into() }
+    }
+
+    fn reply(body: impl Into<String>) -> Result<Reply, SendError> {
+        Ok(Reply {
+            body: body.into(),
+            scopes: None,
+        })
+    }
+
+    /// Reply to an action that was done, after which the PR has this state.
+    fn done(state: &str) -> Result<Reply, SendError> {
+        let pr = pr_node(json!({ "state": state }));
+        reply(json!({ "data": { "done": { "pr": pr } } }).to_string())
+    }
+
+    /// Reply to reading the PR again.
+    fn read(state: &str) -> Result<Reply, SendError> {
+        reply(pr_status_body(json!({ "state": state })))
+    }
+
+    fn interrupted() -> Result<Reply, SendError> {
+        Err(SendError::Interrupted("timed out".into()))
+    }
+
+    struct Run {
+        result: Result<Option<PrStatus>, AppError>,
+        /// Token and body of each request.
+        sent: Vec<(String, serde_json::Value)>,
+    }
+
+    impl Run {
+        /// What each request does and the token it used.
+        fn steps(&self) -> Vec<(&str, &str)> {
+            self.sent
+                .iter()
+                .map(|(token, body)| {
+                    let acts = body["query"].as_str().unwrap().starts_with("mutation");
+                    (if acts { "act" } else { "read" }, token.as_str())
+                })
+                .collect()
+        }
+
+        fn state(&self) -> &str {
+            &self.result.as_ref().unwrap().as_ref().unwrap().state
+        }
+    }
+
+    /// Runs an action, answering the requests with `replies` in order. Tokens are `t0`, then `t1` once discarded, and so on.
+    fn run_with(action: &PrAction, replies: Vec<Result<Reply, SendError>>) -> Run {
+        let generation = Cell::new(0);
+        let replies = RefCell::new(replies.into_iter());
+        let sent = RefCell::new(Vec::new());
+        let result = futures::executor::block_on(run(
+            "PR",
+            action,
+            || std::future::ready(Ok(format!("t{}", generation.get()))),
+            || {
+                generation.set(generation.get() + 1);
+                Ok(())
+            },
+            |token, body| {
+                sent.borrow_mut().push((token, body));
+                std::future::ready(replies.borrow_mut().next().expect("unexpected request"))
+            },
+            |_| std::future::ready(()),
+        ));
+        assert!(replies.borrow_mut().next().is_none(), "a reply is left");
+        Run {
+            result,
+            sent: sent.into_inner(),
+        }
+    }
+
+    #[test]
+    fn sends_each_action() {
+        let cases = [
+            (
+                comment(),
+                "addComment",
+                "OPEN",
+                json!({ "subjectId": "PR", "body": "Hi" }),
+            ),
+            (
+                merge(),
+                "mergePullRequest",
+                "MERGED",
+                // The commit that was shown, so that one pushed later is not merged.
+                json!({ "pullRequestId": "PR", "mergeMethod": "SQUASH", "expectedHeadOid": "abc" }),
+            ),
+            (
+                PrAction::Close,
+                "closePullRequest",
+                "CLOSED",
+                json!({ "pullRequestId": "PR" }),
+            ),
+            (
+                PrAction::Reopen,
+                "reopenPullRequest",
+                "OPEN",
+                json!({ "pullRequestId": "PR" }),
+            ),
+        ];
+        for (action, mutation, state, input) in cases {
+            let run = run_with(&action, vec![done(state)]);
+            assert_eq!(run.state(), state);
+            assert_eq!(run.steps(), [("act", "t0")]);
+            let (_, body) = &run.sent[0];
+            assert!(body["query"].as_str().unwrap().contains(mutation));
+            assert_eq!(body["variables"]["input"], input);
+        }
+    }
+
+    #[test]
+    fn an_expired_token_is_replaced() {
+        let run = run_with(&merge(), vec![Err(SendError::Unauthorized), done("MERGED")]);
+        assert_eq!(run.state(), "MERGED");
+        assert_eq!(run.steps(), [("act", "t0"), ("act", "t1")]);
+    }
+
+    #[test]
+    fn reports_why_it_was_refused() {
+        let refused = || {
+            reply(
+                r#"{"data":{"done":null},"errors":[{"type":"UNPROCESSABLE","message":"Head branch was modified"}]}"#,
+            )
+        };
+        for action in [comment(), merge(), PrAction::Close, PrAction::Reopen] {
+            let run = run_with(&action, vec![refused()]);
+            assert_eq!(
+                run.result,
+                Err(AppError::PrAction("Head branch was modified".into()))
+            );
+        }
+        for reply in [
+            Err(SendError::NotSent("offline".into())),
+            Err(SendError::Status(StatusCode::FORBIDDEN, "limit".into())),
+        ] {
+            let error = run_with(&merge(), vec![reply]).result.unwrap_err();
+            assert!(matches!(error, AppError::PrAction(_)), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn a_comment_with_an_unknown_outcome_is_not_sent_again() {
+        let unknown = [
+            interrupted(),
+            Err(SendError::Status(StatusCode::BAD_GATEWAY, String::new())),
+            reply("<html>"),
+            reply(r#"{"data":null,"errors":[{"message":"Something went wrong"}]}"#),
+        ];
+        for reply in unknown {
+            let run = run_with(&comment(), vec![reply]);
+            let error = run.result.as_ref().unwrap_err();
+            assert!(matches!(error, AppError::MaybeCommented(_)), "{error:?}");
+            assert_eq!(run.steps(), [("act", "t0")]);
+        }
+    }
+
+    #[test]
+    fn a_posted_comment_succeeds_even_if_the_pr_cannot_be_read() {
+        let body =
+            r#"{"data":{"done":{"pr":null}},"errors":[{"type":"FORBIDDEN","message":"No"}]}"#;
+        assert_eq!(run_with(&comment(), vec![reply(body)]).result, Ok(None));
+    }
+
+    #[test]
+    fn the_state_decides_when_the_outcome_is_unknown() {
+        for (action, state) in [
+            (merge(), "MERGED"),
+            (PrAction::Close, "CLOSED"),
+            (PrAction::Reopen, "OPEN"),
+        ] {
+            let run = run_with(&action, vec![interrupted(), read(state)]);
+            assert_eq!(run.state(), state);
+            assert_eq!(run.steps(), [("act", "t0"), ("read", "t0")]);
+        }
+        // GitHub may still be working on it, or may have replied before the change shows.
+        let late = run_with(&merge(), vec![interrupted(), read("OPEN"), read("MERGED")]);
+        assert_eq!(late.state(), "MERGED");
+        let stale = run_with(&merge(), vec![done("OPEN"), read("MERGED")]);
+        assert_eq!(stale.state(), "MERGED");
+
+        let undone = run_with(&merge(), vec![interrupted(), read("OPEN"), read("OPEN")]);
+        assert_eq!(
+            undone.result,
+            Err(AppError::PrAction(
+                "The PR is still open. (timed out)".into()
+            ))
+        );
+        let unreadable = run_with(&merge(), vec![interrupted(), read("OPEN"), interrupted()]);
+        assert_eq!(
+            unreadable.result,
+            Err(AppError::PrOutcomeUnknown("timed out".into()))
+        );
+    }
+}

@@ -50,7 +50,7 @@ import {
 } from "./lib/columns";
 import { errorMessage } from "./lib/errorMessage";
 import { focusDetail, focusSidebar, isInDetail } from "./lib/focusTargets";
-import { moveSelection } from "./lib/keyboard";
+import { moveFromRemoved, moveSelection } from "./lib/keyboard";
 import {
   type ColumnFilters,
   FILTER_COLUMNS,
@@ -386,6 +386,21 @@ function SectionPane({
   }
   const selectedIndex = visibleItems.findIndex((item) => item.id === selectedId);
 
+  /**
+   * The selected PR, if it was merged, closed or reopened in the detail panel, and where its row is. When the row disappears,
+   * the panel keeps showing the PR until another row is selected, so that a closed PR can be reopened.
+   */
+  const [changedPr, setChangedPr] = useState<{ item: Item; index: number } | null>(null);
+  if (changedPr) {
+    // Updated during render, like selectedForNumber above.
+    const row = visibleItems[selectedIndex];
+    if (changedPr.item.id !== selectedId) setChangedPr(null);
+    else if (row && (row !== changedPr.item || selectedIndex !== changedPr.index))
+      setChangedPr({ item: row, index: selectedIndex });
+  }
+  /** `changedPr` once its row has disappeared. */
+  const removedPr = selectedIndex < 0 && changedPr?.item.id === selectedId ? changedPr : null;
+
   // Width that fits the longest title. Measured over all rows in the section so the column width doesn't shift with filtering.
   // If it can't be measured, no cap (decided by the fraction of the table width).
   // The tag slot is also measured over all rows in the section so its width doesn't shift with filtering.
@@ -623,12 +638,18 @@ function SectionPane({
 
   const selectItem = useCallback((item: Item) => setSelectedId(item.id), []);
 
-  /** The row shown in the detail panel (the selected row; closes if filtering removes it from the list). */
-  const detailItem = detailOpen ? (shownItems[selectedIndex] ?? null) : null;
+  /** The row shown in the detail panel (the selected row; closes if filtering removes it from the list, unless it is `removedPr`). */
+  const detailItem = detailOpen ? (shownItems[selectedIndex] ?? removedPr?.item ?? null) : null;
 
   /** Move focus to the list's selected row (or the first row if none) (when → is pressed in the sidebar). */
   const focusList = () => {
-    const index = selectedIndex >= 0 ? selectedIndex : 0;
+    // If the selected PR's row disappeared, go to the one that took its place.
+    const index =
+      selectedIndex >= 0
+        ? selectedIndex
+        : removedPr
+          ? indexAfterRemoval(removedPr.index, visibleItems.length)
+          : 0;
     const item = visibleItems[index];
     if (!item) return;
     if (index === selectedIndex) {
@@ -672,20 +693,25 @@ function SectionPane({
       editedRow.current = null;
     } else if (selectedIndex >= 0) {
       edited.index = selectedIndex;
+    } else if (removedPr) {
+      // It left because of what was done in the detail panel, which stays open.
+      editedRow.current = null;
     } else if (editingId === null) {
       editedRow.current = null;
       // Don't take focus from another control.
       focusSelected.current = document.activeElement === document.body;
       setSelectedId(visibleItems[indexAfterRemoval(edited.index, visibleItems.length)]?.id ?? null);
     }
-  }, [editingId, selectedId, selectedIndex, visibleItems]);
+  }, [editingId, selectedId, selectedIndex, visibleItems, removedPr]);
 
   const newIssue = () => onNewIssue(activeFilter.kind === "repo" ? activeFilter.fullName : null);
 
   useKeyboard((action) => {
     switch (action.kind) {
       case "move": {
-        const next = moveSelection(selectedIndex, action.delta, visibleItems.length);
+        const next = removedPr
+          ? moveFromRemoved(removedPr.index, action.delta, visibleItems.length)
+          : moveSelection(selectedIndex, action.delta, visibleItems.length);
         if (next >= 0 && next === selectedIndex) {
           // Even when stopped at the end, move focus to the selected row (so no ring stays on another control).
           listRef.current
@@ -698,7 +724,7 @@ function SectionPane({
         break;
       }
       case "openDetail": {
-        const item = visibleItems[selectedIndex];
+        const item = visibleItems[selectedIndex] ?? removedPr?.item;
         if (!item) break;
         // If the detail panel already shows this row, pressing Enter again opens GitHub.
         if (detailItem?.id === item.id) open(item);
@@ -706,7 +732,7 @@ function SectionPane({
         break;
       }
       case "openInBrowser": {
-        const item = visibleItems[selectedIndex];
+        const item = visibleItems[selectedIndex] ?? detailItem;
         if (item) open(item);
         break;
       }
@@ -952,6 +978,7 @@ function SectionPane({
 
         {detailItem && (
           <DetailPanel
+            owner={owner}
             item={detailItem}
             now={now}
             onClose={() => {
@@ -960,6 +987,10 @@ function SectionPane({
             }}
             onOpenUrl={(url) => void openUrl(url)}
             onFocusList={focusList}
+            onChangeState={() => {
+              const row = visibleItems[selectedIndex];
+              if (row) setChangedPr({ item: row, index: selectedIndex });
+            }}
           />
         )}
 

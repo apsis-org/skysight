@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { isInDetail, stepDetailFocus } from "../lib/focusTargets";
 import { tabSwitchesSection } from "./useKeyboard";
 
 /** Elements that are Tab stops. */
@@ -26,12 +27,20 @@ function tabbables(): HTMLElement[] {
  * moves focus to the root element (body), an invisible stop with no focus ring. Does nothing while a dialog is open.
  * Also does nothing when there are tabs and Tab switches between them (`tabSwitchesSection` in `useKeyboard`).
  * Focus is wrapped here only when Tab is pressed in a text field or inside a popup.
+ * In the detail panel, Tab moves between the panel's own controls instead.
  */
 export function useFocusWrap() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Tab" || event.defaultPrevented || event.metaKey || event.ctrlKey) return;
       if (document.querySelector('[aria-modal="true"]')) return;
+      if (isInDetail(event.target)) {
+        // While typing in an input method, Tab chooses a candidate.
+        if (event.isComposing) return;
+        event.preventDefault();
+        stepDetailFocus(event.shiftKey ? -1 : 1);
+        return;
+      }
       if (tabSwitchesSection(event.target) && document.querySelector('.tabs [role="tab"]')) return;
       const elements = tabbables();
       const first = elements[0];
