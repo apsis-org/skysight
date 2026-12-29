@@ -41,6 +41,7 @@ export function ChoiceField({
   const [attempt, setAttempt] = useState(0);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const controlRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const readable = repositoryId !== null && unavailable === null;
@@ -68,6 +69,27 @@ export function ChoiceField({
   const matching = searchChoices(choices ?? [], query);
   const shown = matching.slice(0, MAX_SHOWN);
   const usable = readable && !disabled && choices !== null && choices.length > 0;
+  const panelShown = open && usable;
+
+  // Listen on the document: WebKit doesn't focus a clicked checkbox, so the focus moves out to the dialog.
+  useEffect(() => {
+    if (!panelShown) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      const control = controlRef.current;
+      const target = event.target as Node;
+      // Leave it alone when the focus is on something else in the dialog.
+      if (!control?.contains(target) && !target.contains(control)) return;
+      // Close only the choices, not the dialog.
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      buttonRef.current?.focus();
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [panelShown]);
+
   const placeholder =
     repositoryId === null
       ? "Choose a repository first"
@@ -85,24 +107,14 @@ export function ChoiceField({
       <span id={`${id}-label`} className="filter-field-label">
         {label}
       </span>
-      <div
-        className="filter-field-control"
-        onKeyDown={(event) => {
-          if (event.key !== "Escape" || event.nativeEvent.isComposing || !open) return;
-          // Close only the choices, not the dialog.
-          event.preventDefault();
-          event.stopPropagation();
-          setOpen(false);
-          buttonRef.current?.focus();
-        }}
-      >
+      <div ref={controlRef} className="filter-field-control">
         <button
           ref={buttonRef}
           id={`${id}-button`}
           type="button"
           className="choice-field-button"
           disabled={!usable}
-          aria-expanded={open && usable}
+          aria-expanded={panelShown}
           aria-labelledby={`${id}-label ${id}-button`}
           aria-describedby={note ? `${id}-note` : undefined}
           onClick={() => {
@@ -133,7 +145,7 @@ export function ChoiceField({
             )}
           </p>
         )}
-        {open && usable && (
+        {panelShown && (
           <div className="choice-field-panel" role="group" aria-labelledby={`${id}-label`}>
             <input
               ref={searchRef}
