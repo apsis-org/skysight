@@ -92,8 +92,10 @@ export function IssueField({
       ref={controlRef}
       className="filter-field-control"
       onBlur={(event) => {
-        // Tab moved on to another control.
-        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget))
+        // Tab moved on to another control. WebKit doesn't focus a clicked button but a focusable ancestor of it:
+        // closing then would remove the button before its click.
+        const next = event.relatedTarget;
+        if (next && !event.currentTarget.contains(next) && !next.contains(event.currentTarget))
           setOpen(false);
       }}
     >
@@ -149,7 +151,8 @@ export function IssueField({
               setActive(0);
             }}
             onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing) return;
+              // WebKit sends the Enter that confirms a conversion after the composition ended, but with code 229.
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                 event.preventDefault();
                 const next = active + (event.key === "ArrowDown" ? 1 : -1);
