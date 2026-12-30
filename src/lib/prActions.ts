@@ -1,10 +1,15 @@
 import type {
+  IssueAction,
+  IssueStatus_Serialize as IssueStatus,
   Item_Serialize as Item,
   MergeMethod,
   PrAction,
   PrStatus_Serialize as PrStatus,
 } from "../bindings";
 import { checksInfo } from "./checks";
+
+/** What can be done with an issue or a PR. */
+export type ActionKind = PrAction["kind"] | IssueAction["kind"];
 
 /** Names of the merge methods, as on GitHub. */
 export const MERGE_METHOD_LABEL: Record<MergeMethod, string> = {
@@ -14,22 +19,25 @@ export const MERGE_METHOD_LABEL: Record<MergeMethod, string> = {
 };
 
 /** The row with what was read from GitHub for the panel, unless the list has been refetched since and is newer. */
-export function withStatus(item: Item, status: PrStatus | null): Item {
+export function withStatus(item: Item, status: PrStatus | IssueStatus | null): Item {
   if (!status || status.updatedAt < item.updatedAt) return item;
+  if (!("isDraft" in status)) {
+    return { ...item, state: status.state, updatedAt: status.updatedAt };
+  }
   const { state, isDraft, reviewDecision, checks, updatedAt } = status;
   return { ...item, state, isDraft, reviewDecision, checks, updatedAt };
 }
 
-/** The PR's state once an action is done. `null` if it doesn't change the state. */
-const WANTED_STATE: Record<PrAction["kind"], string | null> = {
+/** The state once an action is done. `null` if it doesn't change the state. */
+const WANTED_STATE: Record<ActionKind, string | null> = {
   comment: null,
   merge: "MERGED",
   close: "CLOSED",
   reopen: "OPEN",
 };
 
-/** Whether the PR is in the state the action was meant to bring, even if the action was reported as failed. */
-export function isInWantedState(action: PrAction["kind"], status: PrStatus): boolean {
+/** Whether the issue / PR is in the state the action was meant to bring, even if the action was reported as failed. */
+export function isInWantedState(action: ActionKind, status: PrStatus | IssueStatus): boolean {
   return WANTED_STATE[action] === status.state;
 }
 
@@ -94,7 +102,10 @@ export function initialMergeMethod({
     : (mergeMethods[0] ?? defaultMergeMethod);
 }
 
+/** Posts a comment. The same for issues and PRs. */
+export type CommentAction = Extract<PrAction, { kind: "comment" }>;
+
 /** The comment to send. `null` if there is nothing but white space. */
-export function commentAction(draft: string): PrAction | null {
+export function commentAction(draft: string): CommentAction | null {
   return draft.trim() === "" ? null : { kind: "comment", body: draft };
 }

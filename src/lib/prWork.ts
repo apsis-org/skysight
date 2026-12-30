@@ -1,19 +1,20 @@
-import type { AppError, PrAction } from "../bindings";
+import type { AppError } from "../bindings";
+import type { ActionKind } from "./prActions";
 
-/** What is being done with a PR in the detail panel. */
+/** What is being done with an issue or a PR in the detail panel. */
 export type PrWork = {
   /** Comment being written. */
   draft: string;
-  /** What is being sent to GitHub. Nothing else can be sent for the PR meanwhile. */
-  sending: PrAction["kind"] | null;
+  /** What is being sent to GitHub. Nothing else can be sent for the issue / PR meanwhile. */
+  sending: ActionKind | null;
   /** Why the last action failed. */
-  failure: { action: PrAction["kind"]; error: AppError } | null;
+  failure: { action: ActionKind; error: AppError } | null;
 };
 
 const NOTHING: PrWork = { draft: "", sending: null, failure: null };
 
 /**
- * Kept per PR and outside the components (in memory only), so a comment being written, and an action that hasn't finished,
+ * Kept per issue / PR and outside the components (in memory only), so a comment being written, and an action that hasn't finished,
  * are still there after moving to another row, view, or tab and back.
  */
 const works = new Map<string, PrWork>();

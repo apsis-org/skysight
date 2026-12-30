@@ -9,6 +9,7 @@ import {
 import {
   type AppError,
   type Comment_Serialize as Comment,
+  type IssueAction,
   type ItemDetail_Serialize as ItemDetail,
   type Item_Serialize as Item,
   type Person_Serialize as Person,
@@ -16,10 +17,10 @@ import {
   type ReviewThread_Serialize as ReviewThread,
   commands,
 } from "../bindings";
-import { rememberPrStatus, usePrStatus } from "../hooks/usePrStatus";
+import { rememberIssueStatus, rememberPrStatus, useItemStatus } from "../hooks/usePrStatus";
 import { errorMessage } from "../lib/errorMessage";
-import { linkedTone, stateLabel } from "../lib/linked";
-import { isInWantedState, withStatus } from "../lib/prActions";
+import { detailState } from "../lib/linked";
+import { type ActionKind, isInWantedState, withStatus } from "../lib/prActions";
 import { addPostedComment, getPostedComments, settlePostedComments } from "../lib/postedComments";
 import { getPrWork, subscribePrWork, updatePrWork } from "../lib/prWork";
 import { relativeAgo } from "../lib/relativeTime";
@@ -27,6 +28,7 @@ import { Avatar } from "./Avatar";
 import { ChipOverflow } from "./ChipOverflow";
 import { CommentForm } from "./CommentForm";
 import { CloseIcon, ExternalIcon, StateIcon } from "./Icons";
+import { IssueActions } from "./IssueActions";
 import {
   REVIEWER_STATE_LABEL,
   checksChips,
@@ -242,7 +244,7 @@ function Field({ name, children }: { name: string; children: ReactNode }) {
 /**
  * Details of the selected issue / PR, shown to the right of the list. Body and comments are fetched from GitHub when opened.
  * Links inside are never opened in the app; only github.com links open in the browser.
- * PRs can also be commented on, merged, closed and reopened here.
+ * Issues and PRs can also be commented on, closed and reopened here, and PRs merged.
  */
 export function DetailPanel({
   owner,
@@ -254,11 +256,11 @@ export function DetailPanel({
   onFocusList,
   onChangeState,
 }: {
-  /** Tab the item is shown in. Its lists are refetched after changing a PR. */
+  /** Tab the item is shown in. Its lists are refetched after an action on the item. */
   owner: string;
   /** The row in the list. May be older than what is shown here. */
   item: Item;
-  /** Whether the row is still in the list. It leaves when the PR is merged or closed. */
+  /** Whether the row is still in the list. It leaves when the item is merged or closed. */
   isListed: boolean;
   now: Date;
   onClose: () => void;
@@ -266,13 +268,19 @@ export function DetailPanel({
   onOpenUrl: (url: string) => void;
   /** Return focus to the selected row in the list (on ← inside the panel). */
   onFocusList: () => void;
-  /** The PR is about to be merged, closed or reopened, which may remove its row from the list. */
+  /** The item is about to be merged, closed or reopened, which may remove its row from the list. */
   onChangeState: () => void;
 }) {
-  /** Incremented to read the PR again. */
+  /** Incremented to read the item again. */
   const [reloads, reload] = useReducer((n: number) => n + 1, 0);
-  const { status: prStatus, error: statusError, checking } = usePrStatus(row, isListed, reloads);
-  const item = withStatus(row, prStatus);
+  const {
+    prStatus,
+    issueStatus,
+    error: statusError,
+    checking,
+  } = useItemStatus(row, isListed, reloads);
+  const itemStatus = prStatus ?? issueStatus;
+  const item = withStatus(row, itemStatus);
   const { detail, error } = useItemDetail(item, reloads);
   const work = useSyncExternalStore(subscribePrWork, () => getPrWork(row.id));
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -282,32 +290,52 @@ export function DetailPanel({
     scrollRef.current?.scrollTo({ top: 0 });
   }, [item.id]);
 
-  /** Send an action for the PR. Another row may be shown by the time it finishes, so its outcome is kept per PR. */
-  const run = async (action: PrAction) => {
+  /**
+   * Send an action for the item. Another row may be shown by the time it finishes, so its outcome is kept per item.
+   * `send` returns the comment if one was posted, and remembers the status after the action.
+   */
+  const run = async (
+    kind: ActionKind,
+    send: (id: string) => Promise<{ comment: Comment | null } | { error: AppError }>,
+  ) => {
     const { id } = row;
     // Read directly, since a second click can come before the button is redrawn.
     if (getPrWork(id).sending !== null) return;
-    updatePrWork(id, { sending: action.kind, failure: null });
-    if (action.kind !== "comment") onChangeState();
-    const result = await commands.runPrAction(owner, id, action);
-    if (result.status === "ok") {
-      const { status: changed, comment } = result.data;
-      if (changed) rememberPrStatus(id, changed);
-      if (comment) addPostedComment(id, comment);
-      expireDetail(id);
-      updatePrWork(id, { sending: null, ...(action.kind === "comment" && { draft: "" }) });
-    } else {
+    updatePrWork(id, { sending: kind, failure: null });
+    if (kind !== "comment") onChangeState();
+    const result = await send(id);
+    if ("error" in result) {
       // The comment may have been posted, so show the conversation as it is now.
       if (result.error.kind === "maybeCommented") expireDetail(id);
-      updatePrWork(id, { sending: null, failure: { action: action.kind, error: result.error } });
+      updatePrWork(id, { sending: null, failure: { action: kind, error: result.error } });
+    } else {
+      if (result.comment) addPostedComment(id, result.comment);
+      expireDetail(id);
+      updatePrWork(id, { sending: null, ...(kind === "comment" && { draft: "" }) });
     }
     reload();
   };
+  const runPrAction = (action: PrAction) =>
+    run(action.kind, async (id) => {
+      const result = await commands.runPrAction(owner, id, action);
+      if (result.status === "error") return { error: result.error };
+      if (result.data.status) rememberPrStatus(id, result.data.status);
+      return { comment: result.data.comment };
+    });
+  const runIssueAction = (action: IssueAction) =>
+    run(action.kind, async (id) => {
+      const result = await commands.runIssueAction(owner, id, action);
+      if (result.status === "error") return { error: result.error };
+      if (result.data.status) rememberIssueStatus(id, result.data.status);
+      return { comment: result.data.comment };
+    });
   const commentFailed = work.failure?.action === "comment";
 
   // It went through after all (e.g. GitHub was slow to merge), so the failure no longer applies.
   const outdatedFailure =
-    work.failure !== null && prStatus !== null && isInWantedState(work.failure.action, prStatus);
+    work.failure !== null &&
+    itemStatus !== null &&
+    isInWantedState(work.failure.action, itemStatus);
   useEffect(() => {
     if (outdatedFailure) updatePrWork(row.id, { failure: null });
   }, [outdatedFailure, row.id]);
@@ -327,7 +355,9 @@ export function DetailPanel({
     : omitted === 1
       ? "comment"
       : "comments";
-  const tone = linkedTone(item, item.isPullRequest);
+  const { tone, label } = detailState(item, item.isPullRequest, issueStatus?.stateReason ?? null);
+  const canComment = itemStatus?.canComment ?? false;
+  const actionError = commentFailed ? null : (work.failure?.error ?? null);
   const author = item.author?.login ?? "ghost";
   const hasChanges = item.additions !== null || item.deletions !== null;
 
@@ -380,7 +410,7 @@ export function DetailPanel({
           <header className="detail-head">
             <span className={`detail-state state-${tone}`}>
               <StateIcon isPullRequest={item.isPullRequest} tone={tone} />
-              {stateLabel(item)}
+              {label}
             </span>
             <h2 className="detail-title">{item.title}</h2>
             <p className="detail-byline">
@@ -452,17 +482,28 @@ export function DetailPanel({
             {item.milestone && <Field name="Milestone">{item.milestone}</Field>}
           </dl>
 
-          {item.isPullRequest && (
+          {item.isPullRequest ? (
             <PrActions
               status={prStatus}
               loadError={statusError}
               checking={checking}
               baseRef={item.baseRef}
               sending={work.sending}
-              error={commentFailed ? null : (work.failure?.error ?? null)}
-              onRun={run}
+              error={actionError}
+              onRun={runPrAction}
               onRecheck={reload}
               onOpenInGitHub={() => onOpenUrl(item.url)}
+            />
+          ) : (
+            <IssueActions
+              id={item.id}
+              repository={item.repository}
+              status={issueStatus}
+              loadError={statusError}
+              sending={work.sending}
+              error={actionError}
+              onRun={runIssueAction}
+              onRecheck={reload}
             />
           )}
 
@@ -517,15 +558,15 @@ export function DetailPanel({
           </section>
 
           {/* Outside the conversation, so it stays while the conversation loads. */}
-          {item.isPullRequest && (prStatus?.canComment || work.draft !== "") && (
+          {(canComment || work.draft !== "") && (
             <CommentForm
               id={item.id}
               repository={item.repository}
               draft={work.draft}
-              allowed={prStatus?.canComment ?? false}
+              allowed={canComment}
               sending={work.sending}
               error={commentFailed ? (work.failure?.error ?? null) : null}
-              onRun={run}
+              onRun={item.isPullRequest ? runPrAction : runIssueAction}
               onOpenUrl={onOpenUrl}
             />
           )}

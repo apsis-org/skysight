@@ -10,7 +10,8 @@ use crate::config::{Selection, View};
 use crate::create::{CreatedIssue, NewIssue};
 use crate::edit::{Delta, EditChoice, EditField, EditTarget};
 use crate::error::AppError;
-use crate::github::{ItemDetail, ItemKind, PrStatus, RepoInfo};
+use crate::github::{IssueCandidate, IssueStatus, ItemDetail, ItemKind, PrStatus, RepoInfo};
+use crate::issue_action::{IssueAction, IssueActionResult};
 use crate::poller::{Engine, SectionData, SectionSummary, Status};
 use crate::pr_action::{PrAction, PrActionResult};
 use crate::view::FilterChoices;
@@ -87,7 +88,7 @@ pub async fn render_markdown(
 #[tauri::command]
 #[specta::specta]
 pub async fn get_pr_status(engine: EngineState<'_>, id: String) -> Result<PrStatus, AppError> {
-    engine.pr_status(&id).await
+    engine.status_of(&id).await
 }
 
 /// Comments on, merges, closes or reopens a PR. `owner` is the tab whose PR lists are then refetched until they show the
@@ -101,7 +102,46 @@ pub async fn run_pr_action(
     id: String,
     action: PrAction,
 ) -> Result<PrActionResult, AppError> {
-    engine.run_pr_action(&app, owner, id, &action).await
+    let done = engine.run_action(&app, owner, id, &action).await?;
+    Ok(done.into())
+}
+
+/// Current state of an issue and what you can do with it. `id` is the row's `id` in the list (GraphQL node ID).
+#[tauri::command]
+#[specta::specta]
+pub async fn get_issue_status(
+    engine: EngineState<'_>,
+    id: String,
+) -> Result<IssueStatus, AppError> {
+    engine.status_of(&id).await
+}
+
+/// Comments on, closes or reopens an issue. `owner` is the tab whose issue lists are then refetched until they show the
+/// change (notified via `section-updated`). Returns the issue's status after the change, and the comment if one was posted.
+#[tauri::command]
+#[specta::specta]
+pub async fn run_issue_action(
+    app: AppHandle,
+    engine: EngineState<'_>,
+    owner: SectionId,
+    id: String,
+    action: IssueAction,
+) -> Result<IssueActionResult, AppError> {
+    let done = engine.run_action(&app, owner, id, &action).await?;
+    Ok(done.into())
+}
+
+/// Issues of the repository (`owner/name`) that the issue `id` can be closed as a duplicate of, open or closed: those whose
+/// titles have the words in `text` or that have it as their number, or the latest updated ones if it is blank.
+#[tauri::command]
+#[specta::specta]
+pub async fn find_duplicate_candidates(
+    engine: EngineState<'_>,
+    id: String,
+    repository: String,
+    text: String,
+) -> Result<Vec<IssueCandidate>, AppError> {
+    engine.duplicate_candidates(&id, &repository, &text).await
 }
 
 /// Fetches the searches that have no result yet, without waiting for them to finish.

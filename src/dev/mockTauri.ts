@@ -20,6 +20,10 @@ import type {
   EditTarget,
   EditValue_Serialize as EditValue,
   FilterChoices,
+  IssueAction,
+  IssueActionResult_Serialize as IssueActionResult,
+  IssueCandidate,
+  IssueStatus_Serialize as IssueStatus,
   ItemDetail_Serialize as ItemDetail,
   Item_Serialize as Item,
   ItemKind,
@@ -610,8 +614,8 @@ function editValue(id: string, name: string, rest: Partial<EditValue> = {}): Edi
 
 /** Finds the row and replaces it with the result of `change`. */
 function updateItem(id: string, change: (target: Item) => Item): void {
-  const opened = changedPrs.get(id);
-  if (opened) changedPrs.set(id, change(opened));
+  const opened = changedItems.get(id);
+  if (opened) changedItems.set(id, change(opened));
   for (const lists of [ISSUES, PRS]) {
     for (const items of Object.values(lists)) {
       const index = items.findIndex((i) => i.id === id);
@@ -710,15 +714,19 @@ const UNKNOWN_OUTCOME_PR = `${VIEWER}/ledger-cli#14`;
 const PUSHED_PR = `${VIEWER}/ledger-cli#15`;
 /** Commenting this ends without telling whether it was posted. */
 const UNKNOWN_OUTCOME_COMMENT = "timeout";
+/** Closing or reopening this issue ends without telling whether it was done. */
+const UNKNOWN_OUTCOME_ISSUE = `${VIEWER}/ledger-cli#7`;
+/** Searching for this text fails. */
+const FAILING_SEARCH = "timeout";
 
-/** PRs changed in the detail panel. They stay here after leaving the list. */
-const changedPrs = new Map<string, Item>();
+/** Issues and PRs changed in the detail panel. They stay here after leaving the list. */
+const changedItems = new Map<string, Item>();
 /** Comments posted here. */
 const posted = new Map<string, Comment[]>();
 
 function findItem(id: string): Item {
   const found =
-    changedPrs.get(id) ??
+    changedItems.get(id) ??
     [ISSUES, PRS].flatMap((lists) => Object.values(lists).flat()).find((i) => i.id === id);
   if (!found) throw new Error(`mockTauri: unknown item ${id}`);
   return found;
@@ -780,48 +788,117 @@ function prStatus(id: string): PrStatus {
   };
 }
 
+async function postComment(id: string, body: string): Promise<Comment> {
+  if (body === UNKNOWN_OUTCOME_COMMENT) {
+    return fail({ kind: "maybeCommented", message: "operation timed out" });
+  }
+  const paragraph = document.createElement("p");
+  paragraph.textContent = body;
+  const comments = posted.get(id) ?? [];
+  const comment: Comment = {
+    author: person(VIEWER),
+    bodyHtml: paragraph.outerHTML,
+    createdAt: ago(0),
+    url: `${findItem(id).url}#issuecomment-${comments.length + 1}`,
+    reviewState: null,
+    threads: [],
+  };
+  posted.set(id, [...comments, comment]);
+  return comment;
+}
+
+/** Changes an item's state. The lists show it only after a while, as with GitHub's search. */
+function changeState(owner: string, kind: ItemKind, id: string, state: string): void {
+  changedItems.set(id, { ...findItem(id), state, updatedAt: ago(0) });
+  setTimeout(() => {
+    const latest = findItem(id);
+    const lists = kind === "issues" ? ISSUES : PRS;
+    const others = (lists[owner] ?? []).filter((i) => i.id !== id);
+    lists[owner] = latest.state === "OPEN" ? [...others, latest] : others;
+    void emit("section-updated", { sectionId: owner, kind });
+  }, 3000);
+}
+
 async function runPrAction(owner: string, id: string, action: PrAction): Promise<PrActionResult> {
   await new Promise((resolve) => setTimeout(resolve, 600));
   let comment: Comment | null = null;
   if (action.kind === "comment") {
-    if (action.body === UNKNOWN_OUTCOME_COMMENT) {
-      return fail({ kind: "maybeCommented", message: "operation timed out" });
-    }
-    const paragraph = document.createElement("p");
-    paragraph.textContent = action.body;
-    const comments = posted.get(id) ?? [];
-    comment = {
-      author: person(VIEWER),
-      bodyHtml: paragraph.outerHTML,
-      createdAt: ago(0),
-      url: `${findItem(id).url}#issuecomment-${comments.length + 1}`,
-      reviewState: null,
-      threads: [],
-    };
-    posted.set(id, [...comments, comment]);
+    comment = await postComment(id, action.body);
   } else if (id === UNKNOWN_OUTCOME_PR) {
-    return fail({ kind: "prOutcomeUnknown", message: "operation timed out" });
+    return fail({ kind: "outcomeUnknown", message: "operation timed out" });
   } else if (action.kind === "merge" && id === PUSHED_PR) {
     return fail({
-      kind: "prAction",
+      kind: "actionRefused",
       message: "Head branch was modified. Review and try the merge again.",
     });
   }
-  const before = findItem(id);
-  const changed = {
-    ...before,
-    state: { comment: before.state, merge: "MERGED", close: "CLOSED", reopen: "OPEN" }[action.kind],
-    updatedAt: ago(0),
-  };
-  changedPrs.set(id, changed);
-  // GitHub's search shows the change only after a while.
-  setTimeout(() => {
-    const latest = findItem(id);
-    const others = (PRS[owner] ?? []).filter((i) => i.id !== id);
-    PRS[owner] = latest.state === "OPEN" ? [...others, latest] : others;
-    void emit("section-updated", { sectionId: owner, kind: "prs" });
-  }, 3000);
+  const { state } = findItem(id);
+  const states = { comment: state, merge: "MERGED", close: "CLOSED", reopen: "OPEN" };
+  changeState(owner, "prs", id, states[action.kind]);
   return { status: prStatus(id), comment };
+}
+
+/** Why issues were closed here. */
+const closeReasons = new Map<string, string>();
+
+function issueStatus(id: string): IssueStatus {
+  const { state, updatedAt, repository } = findItem(id);
+  // No write access, as in `item`.
+  const canChange = !repository.endsWith("/infra");
+  return {
+    state,
+    stateReason: closeReasons.get(id) ?? null,
+    updatedAt,
+    canComment: true,
+    canClose: canChange && state === "OPEN",
+    canReopen: canChange && state === "CLOSED",
+  };
+}
+
+async function runIssueAction(
+  owner: string,
+  id: string,
+  action: IssueAction,
+): Promise<IssueActionResult> {
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  if (action.kind === "comment") {
+    const comment = await postComment(id, action.body);
+    changeState(owner, "issues", id, findItem(id).state);
+    return { status: issueStatus(id), comment };
+  }
+  if (id === UNKNOWN_OUTCOME_ISSUE) {
+    return fail({ kind: "outcomeUnknown", message: "operation timed out" });
+  }
+  if (action.kind === "close") {
+    const reasons = { completed: "COMPLETED", notPlanned: "NOT_PLANNED", duplicate: "DUPLICATE" };
+    closeReasons.set(id, reasons[action.reason.kind]);
+  } else {
+    closeReasons.set(id, "REOPENED");
+  }
+  changeState(owner, "issues", id, action.kind === "close" ? "CLOSED" : "OPEN");
+  return { status: issueStatus(id), comment: null };
+}
+
+/** Like GitHub, finds only whole words. */
+async function findDuplicateCandidates(
+  id: string,
+  repository: string,
+  text: string,
+): Promise<IssueCandidate[]> {
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  if (text === FAILING_SEARCH) return fail({ kind: "network", message: "operation timed out" });
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+  const all = [...Object.values(ISSUES).flat(), ...changedItems.values()].filter(
+    (i) => i.repository === repository && !i.isPullRequest && i.id !== id,
+  );
+  return [...new Map(all.map((i) => [i.id, i])).values()]
+    .filter((i) => {
+      const title = i.title.toLowerCase().split(/\W+/);
+      return text.replace("#", "") === String(i.number) || words.every((w) => title.includes(w));
+    })
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    .slice(0, 20)
+    .map(({ id: found, number, title, state }) => ({ id: found, number, title, state }));
 }
 
 /** Changes that can be undone. The index is the change's ID. */
@@ -878,6 +955,16 @@ function handle(cmd: string, args: Args): unknown {
       return prStatus(String(args?.id));
     case "run_pr_action":
       return runPrAction(String(args?.owner), String(args?.id), args?.action as PrAction);
+    case "get_issue_status":
+      return issueStatus(String(args?.id));
+    case "run_issue_action":
+      return runIssueAction(String(args?.owner), String(args?.id), args?.action as IssueAction);
+    case "find_duplicate_candidates":
+      return findDuplicateCandidates(
+        String(args?.id),
+        String(args?.repository),
+        String(args?.text),
+      );
     case "get_new_issue_choices":
       return newIssueChoices(String(args?.repositoryId), args?.field as EditField);
     case "create_issue":

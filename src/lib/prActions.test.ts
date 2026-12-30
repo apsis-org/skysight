@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { Item_Serialize as Item, PrStatus_Serialize as PrStatus } from "../bindings";
+import type {
+  IssueStatus_Serialize as IssueStatus,
+  Item_Serialize as Item,
+  PrStatus_Serialize as PrStatus,
+} from "../bindings";
 import {
   commentAction,
   initialMergeMethod,
@@ -27,6 +31,16 @@ const status = (rest: Partial<PrStatus> = {}): PrStatus => ({
   ...rest,
 });
 
+const issueStatus = (rest: Partial<IssueStatus> = {}): IssueStatus => ({
+  state: "CLOSED",
+  stateReason: "NOT_PLANNED",
+  updatedAt: "2026-12-02T00:00:00Z",
+  canComment: true,
+  canClose: false,
+  canReopen: true,
+  ...rest,
+});
+
 describe("withStatus", () => {
   const item = {
     title: "Title",
@@ -46,6 +60,14 @@ describe("withStatus", () => {
     expect(withStatus(item, status({ updatedAt: item.updatedAt })).checks).toBe("SUCCESS");
   });
 
+  it("changes only the state and the time of an issue", () => {
+    expect(withStatus(item, issueStatus())).toEqual({
+      ...item,
+      state: "CLOSED",
+      updatedAt: "2026-12-02T00:00:00Z",
+    });
+  });
+
   it("keeps the row when nothing was read yet or the list is newer", () => {
     expect(withStatus(item, null)).toBe(item);
     const old = status({ state: "CLOSED", updatedAt: "2026-11-01T00:00:00Z" });
@@ -60,6 +82,12 @@ describe("isInWantedState", () => {
     expect(isInWantedState("reopen", status({ state: "OPEN" }))).toBe(true);
     expect(isInWantedState("merge", status({ state: "OPEN" }))).toBe(false);
     expect(isInWantedState("merge", status({ state: "CLOSED" }))).toBe(false);
+  });
+
+  it("tells it for an issue, whatever the reason it was closed for", () => {
+    expect(isInWantedState("close", issueStatus({ stateReason: "DUPLICATE" }))).toBe(true);
+    expect(isInWantedState("reopen", issueStatus())).toBe(false);
+    expect(isInWantedState("reopen", issueStatus({ state: "OPEN" }))).toBe(true);
   });
 
   it("never tells it for a comment, which doesn't change the state", () => {

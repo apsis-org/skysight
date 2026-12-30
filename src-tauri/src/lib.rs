@@ -6,6 +6,7 @@ mod create;
 mod edit;
 mod error;
 mod github;
+mod issue_action;
 mod poller;
 mod pr_action;
 mod updater;
@@ -33,6 +34,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::render_markdown,
             commands::get_pr_status,
             commands::run_pr_action,
+            commands::get_issue_status,
+            commands::run_issue_action,
+            commands::find_duplicate_candidates,
             commands::set_up_owner,
             commands::save_view,
             commands::delete_view,

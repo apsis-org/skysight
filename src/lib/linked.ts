@@ -47,3 +47,22 @@ export function stateLabel(item: Pick<LinkedItem, "state" | "isDraft">): string 
 export function linkedTitle(linked: LinkedItem, repository: string): string {
   return `${linkedRef(linked, repository)} ${linked.title} (${stateLabel(linked)})`;
 }
+
+/** How the state looks in the detail panel. Issues closed without being done are gray (`not-planned`), as on GitHub. */
+export type StateTone = LinkedTone | "not-planned";
+
+/**
+ * State of an issue / PR in the detail panel, with the reason for issues closed without being done.
+ * `reason` is why the issue was closed (`null` if unknown, and for PRs).
+ */
+export function detailState(
+  item: Pick<LinkedItem, "state" | "isDraft">,
+  isPullRequest: boolean,
+  reason: string | null,
+): { tone: StateTone; label: string } {
+  if (!isPullRequest && item.state === "CLOSED") {
+    if (reason === "NOT_PLANNED") return { tone: "not-planned", label: "Closed as not planned" };
+    if (reason === "DUPLICATE") return { tone: "not-planned", label: "Closed as duplicate" };
+  }
+  return { tone: linkedTone(item, isPullRequest), label: stateLabel(item) };
+}
