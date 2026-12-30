@@ -52,7 +52,7 @@ export function IssueActions({
   );
 
   // Start over once it is closed, in case it is reopened and closed again.
-  if (status && !status.canClose && kind !== "completed") {
+  if (status && !status.canClose && (kind !== "completed" || original !== null)) {
     setKind("completed");
     setOriginal(null);
   }
