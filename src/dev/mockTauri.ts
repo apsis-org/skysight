@@ -736,6 +736,23 @@ function itemDetail(id: string): ItemDetail {
   };
 }
 
+/** Stands in for GitHub's rendering: only headings and `#123` are converted. */
+async function renderMarkdown(text: string, repository: string | null): Promise<string> {
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  const blocks = text.split(/\n{2,}/).map((block) => {
+    const heading = /^(#{1,6}) (.*)$/.exec(block);
+    const element = document.createElement(heading ? `h${heading[1]?.length}` : "p");
+    element.textContent = heading?.[2] ?? block;
+    return element.outerHTML;
+  });
+  const html = blocks.join("\n");
+  if (!repository) return html;
+  return html.replace(
+    /(^|[\s>(])#(\d+)\b/g,
+    `$1<a href="https://github.com/${repository}/issues/$2">#$2</a>`,
+  );
+}
+
 function prStatus(id: string): PrStatus {
   const { state, isDraft, updatedAt, reviewDecision, checks } = findItem(id);
   const status: PrStatus = {
@@ -855,6 +872,8 @@ function handle(cmd: string, args: Args): unknown {
       return editChoices(String(args?.id), args?.field as EditField);
     case "get_item_detail":
       return itemDetail(String(args?.id));
+    case "render_markdown":
+      return renderMarkdown(String(args?.text), (args?.repository as string | null) ?? null);
     case "get_pr_status":
       return prStatus(String(args?.id));
     case "run_pr_action":

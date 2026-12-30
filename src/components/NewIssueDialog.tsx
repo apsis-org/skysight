@@ -11,6 +11,7 @@ import { useLatest } from "../hooks/useLatest";
 import { errorMessage, loadErrorMessage } from "../lib/errorMessage";
 import { EMPTY_DRAFT, buildIssue, forAnotherRepo, hasInput, initialRepo } from "../lib/newIssue";
 import { ChoiceField } from "./ChoiceField";
+import { MarkdownField } from "./MarkdownField";
 import { RepoField } from "./RepoField";
 
 const FIELDS: readonly { field: EditField; label: string }[] = [
@@ -258,19 +259,19 @@ export function NewIssueDialog({
               </div>
 
               <div className="picker-section">
-                <label className="picker-label" htmlFor="new-issue-body">
-                  Body
-                </label>
-                <textarea
+                <MarkdownField
                   id="new-issue-body"
-                  className="new-issue-body"
+                  label={
+                    <label className="picker-label" htmlFor="new-issue-body">
+                      Body
+                    </label>
+                  }
                   placeholder="Markdown"
                   value={draft.body}
                   readOnly={creating}
-                  onChange={(event) => {
-                    const body = event.target.value;
-                    setDraft((prev) => ({ ...prev, body }));
-                  }}
+                  repository={repo && `${owner}/${repo.name}`}
+                  onChange={(body) => setDraft((prev) => ({ ...prev, body }))}
+                  onOpenUrl={onOpenUrl}
                 />
               </div>
 

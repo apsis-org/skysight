@@ -710,6 +710,20 @@ impl Engine {
         .await
     }
 
+    /// Renders Markdown to HTML as GitHub shows it (preview of a body or comment being written).
+    pub async fn render_markdown(
+        &self,
+        text: &str,
+        repository: Option<&str>,
+    ) -> Result<String, AppError> {
+        let gh_path = self.gh_path()?;
+        let client = &self.client;
+        self.with_token(gh_path, |token| async move {
+            github::render_markdown(client, &token, text, repository).await
+        })
+        .await
+    }
+
     /// Sets up a tab, making its first views from the chosen repositories and filters.
     pub fn set_up_owner(
         &self,

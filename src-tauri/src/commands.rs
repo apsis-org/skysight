@@ -71,6 +71,18 @@ pub async fn get_item_detail(engine: EngineState<'_>, id: String) -> Result<Item
     engine.item_detail(&id).await
 }
 
+/// Renders Markdown to HTML as GitHub shows it (preview of a body or comment being written). `repository` (`owner/name`)
+/// is where references like `#123` point to; without it they aren't linked.
+#[tauri::command]
+#[specta::specta]
+pub async fn render_markdown(
+    engine: EngineState<'_>,
+    text: String,
+    repository: Option<String>,
+) -> Result<String, AppError> {
+    engine.render_markdown(&text, repository.as_deref()).await
+}
+
 /// Current state of a PR and what you can do with it. `id` is the row's `id` in the list (GraphQL node ID).
 #[tauri::command]
 #[specta::specta]

@@ -30,6 +30,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::refresh,
             commands::list_repos,
             commands::get_item_detail,
+            commands::render_markdown,
             commands::get_pr_status,
             commands::run_pr_action,
             commands::set_up_owner,

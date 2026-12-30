@@ -1,8 +1,6 @@
 import {
-  type MouseEvent,
   type ReactNode,
   useEffect,
-  useMemo,
   useReducer,
   useRef,
   useState,
@@ -20,7 +18,6 @@ import {
 } from "../bindings";
 import { rememberPrStatus, usePrStatus } from "../hooks/usePrStatus";
 import { errorMessage } from "../lib/errorMessage";
-import { sanitizeHtml } from "../lib/html";
 import { linkedTone, stateLabel } from "../lib/linked";
 import { isInWantedState, withStatus } from "../lib/prActions";
 import { addPostedComment, getPostedComments, settlePostedComments } from "../lib/postedComments";
@@ -39,6 +36,7 @@ import {
   statusChips,
 } from "./ItemRow";
 import { LabelList } from "./LabelList";
+import { Markdown, followMarkdownLink } from "./Markdown";
 import { PrActions } from "./PrActions";
 
 /** Number of fetched details to keep, so moving between rows doesn't refetch (memory only). */
@@ -102,13 +100,6 @@ function useItemDetail(
     detail: cache.get(id)?.detail ?? null,
     error: loaded.key === key ? loaded.error : null,
   };
-}
-
-/** Body / comment HTML rendered by GitHub. */
-function Markdown({ html }: { html: string }) {
-  const safe = useMemo(() => sanitizeHtml(html), [html]);
-  if (!safe.trim()) return <p className="detail-empty-body">No description provided.</p>;
-  return <div className="markdown" dangerouslySetInnerHTML={{ __html: safe }} />;
 }
 
 /** Review results marked next to the time. A plain "Commented" review needs no mark: "reviewed" says it. */
@@ -321,25 +312,6 @@ export function DetailPanel({
     if (outdatedFailure) updatePrWork(row.id, { failure: null });
   }, [outdatedFailure, row.id]);
 
-  /** Links in the body. Prevent navigating to the target, and open only github.com links. */
-  const onClickLink = (event: MouseEvent<HTMLDivElement>) => {
-    if (!(event.target instanceof Element)) return;
-    const anchor = event.target.closest("a");
-    if (!anchor) return;
-    event.preventDefault();
-    const href = anchor.getAttribute("href") ?? "";
-    if (href.startsWith("#")) {
-      // Link to a heading within the same body (GitHub prefixes ids with user-content-).
-      const id = decodeURIComponent(href.slice(1));
-      const target =
-        scrollRef.current?.querySelector(`[id="${CSS.escape(`user-content-${id}`)}"]`) ??
-        scrollRef.current?.querySelector(`[id="${CSS.escape(id)}"]`);
-      target?.scrollIntoView({ block: "start" });
-      return;
-    }
-    if (href.startsWith("https://github.com/")) onOpenUrl(href);
-  };
-
   // Draft is shown in the header's state pill, so the info section shows only the review state.
   const status = statusChips(item).filter((chip) => chip.key !== "draft");
   const checks = checksChips(item);
@@ -394,7 +366,7 @@ export function DetailPanel({
         className="detail-scroll"
         ref={scrollRef}
         tabIndex={-1}
-        onClick={onClickLink}
+        onClick={(event) => followMarkdownLink(event, scrollRef.current, onOpenUrl)}
         onKeyDown={(event) => {
           if (event.key !== "ArrowLeft" || event.shiftKey || event.target !== event.currentTarget)
             return;
@@ -548,11 +520,13 @@ export function DetailPanel({
           {item.isPullRequest && (prStatus?.canComment || work.draft !== "") && (
             <CommentForm
               id={item.id}
+              repository={item.repository}
               draft={work.draft}
               allowed={prStatus?.canComment ?? false}
               sending={work.sending}
               error={commentFailed ? (work.failure?.error ?? null) : null}
               onRun={run}
+              onOpenUrl={onOpenUrl}
             />
           )}
         </div>

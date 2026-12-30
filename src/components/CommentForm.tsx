@@ -3,18 +3,23 @@ import { errorMessage } from "../lib/errorMessage";
 import { focusDetail } from "../lib/focusTargets";
 import { commentAction } from "../lib/prActions";
 import { updatePrWork } from "../lib/prWork";
+import { MarkdownField } from "./MarkdownField";
 
 /** Field for commenting on the PR in the detail panel, below the conversation. What is typed is kept per PR (`prWork`). */
 export function CommentForm({
   id,
+  repository,
   draft,
   allowed,
   sending,
   error,
   onRun,
+  onOpenUrl,
 }: {
   /** ID of the PR. */
   id: string;
+  /** Repository of the PR (`owner/name`). */
+  repository: string;
   draft: string;
   /** Whether you can comment. The field is also shown without it if something was typed, so that it isn't lost. */
   allowed: boolean;
@@ -23,6 +28,8 @@ export function CommentForm({
   /** Why the last comment failed. */
   error: AppError | null;
   onRun: (action: PrAction) => Promise<void>;
+  /** Open a github.com URL in the browser. */
+  onOpenUrl: (url: string) => void;
 }) {
   const action = commentAction(draft);
   const canSend = allowed && action !== null && sending === null;
@@ -32,13 +39,14 @@ export function CommentForm({
 
   return (
     <section className="comment-form" aria-label="Add a comment">
-      <textarea
-        className="new-issue-body"
-        aria-label="Comment"
+      <MarkdownField
+        ariaLabel="Comment"
         placeholder="Comment (Markdown)"
         value={draft}
         readOnly={sending === "comment"}
-        onChange={(event) => updatePrWork(id, { draft: event.target.value })}
+        repository={repository}
+        onOpenUrl={onOpenUrl}
+        onChange={(value) => updatePrWork(id, { draft: value })}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return;
           if (event.key === "Enter" && event.metaKey) {
