@@ -1,5 +1,33 @@
 # Changelog
 
+## [1.4.0](https://github.com/apsis-org/skysight/compare/v1.3.0...v1.4.0) (2026-12-30)
+
+
+### Features
+
+* Add commenting, closing and reopening for issues ([52ca14f](https://github.com/apsis-org/skysight/commit/52ca14f6ae5083a8fc7e0d57b4303d3bb7f3ab98))
+* Add Markdown preview for new issues and PR comments ([61c3a02](https://github.com/apsis-org/skysight/commit/61c3a02be1646bdb410e73c6bbe30a1790c40224))
+* Comment on, merge, close, and reopen PRs from the details panel ([b8c7a1e](https://github.com/apsis-org/skysight/commit/b8c7a1e50b7604641c31eb11538cd8c8b3300bf8))
+* Continue and indent lists in the Markdown field ([47d27b1](https://github.com/apsis-org/skysight/commit/47d27b17664bc88db18edabc9630d41fd454d75f))
+* Create issues from the app ([024af1e](https://github.com/apsis-org/skysight/commit/024af1e5a8d3bb0e09232af170acdb2e87a0af51))
+* Search repositories when creating an issue ([d55a7d5](https://github.com/apsis-org/skysight/commit/d55a7d5c6cc93c51d94c8c26f2cb823ce86c6de0))
+
+
+### Bug Fixes
+
+* Allow retrying when repositories fail to load ([02d65a4](https://github.com/apsis-org/skysight/commit/02d65a4caab121b04829308a0033553d032295db))
+* Ask before closing a PR and restyle the action buttons ([9e99c5e](https://github.com/apsis-org/skysight/commit/9e99c5e8fc5aaca515e322e43ecdf49a14873079))
+* Clear the chosen duplicate once the issue is closed ([dc1759f](https://github.com/apsis-org/skysight/commit/dc1759f067cf25d35037ec703dca13f888387027))
+* Close only the choices with Escape after a mouse selection ([b322b28](https://github.com/apsis-org/skysight/commit/b322b28e4a1933170bb8845aa0d04a6ded0e55e4))
+* Finish creating issues on quit and refine the search for new ones ([1842605](https://github.com/apsis-org/skysight/commit/18426052b73e8ce22437513d942874187a557846))
+* Handle IME Enter and WebKit clicks in the duplicate issue search ([34d36a1](https://github.com/apsis-org/skysight/commit/34d36a12ef5c5b3a9fa5849057a7927981d16b4d))
+* Keep focus and height when switching the Markdown preview ([48cf024](https://github.com/apsis-org/skysight/commit/48cf0244b00d4433249b1238eec75a8a0ca5d746))
+* Keep the PR panel's state and merge confirmation up to date ([3c77152](https://github.com/apsis-org/skysight/commit/3c7715272ffe79ef1aa668508649ce782b349884))
+* Make the new issue dialog respond to one click without shifting ([42268d2](https://github.com/apsis-org/skysight/commit/42268d231bdb6bfcb8000003746af600569afbc7))
+* Read the PR again when it leaves the list ([1e1dc9e](https://github.com/apsis-org/skysight/commit/1e1dc9ee7af74bf823814ca11be90b51e8e1eb51))
+* Show posted comments right away and keep lists in sync ([e9297c3](https://github.com/apsis-org/skysight/commit/e9297c39392303e3101157c2ddef19ffaae28a0f))
+* Tell users to try again when choices fail to load offline ([24b069c](https://github.com/apsis-org/skysight/commit/24b069c12cd77c29752449f57d622624ba49d471))
+
 ## [1.3.0](https://github.com/apsis-org/skysight/compare/v1.2.0...v1.3.0) (2026-12-20)
 
 
