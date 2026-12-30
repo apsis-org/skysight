@@ -1,4 +1,12 @@
-import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 import { type AppError, commands } from "../bindings";
 import { loadErrorMessage } from "../lib/errorMessage";
@@ -10,14 +18,20 @@ const NOTHING = "Nothing to preview";
 function Preview({
   text,
   repository,
+  minHeight,
   onOpenUrl,
   onRetry,
+  onRemove,
 }: {
   text: string;
   repository: string | null;
+  /** Height of the text field it takes the place of, so that what is below doesn't move. */
+  minHeight: number;
   onOpenUrl: (url: string) => void;
   /** "Try again" was pressed, which removes that button. */
   onRetry: () => void;
+  /** Called right before the preview is removed, while a link in it can still have the focus. */
+  onRemove: () => void;
 }) {
   const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState<{
@@ -41,6 +55,9 @@ function Preview({
       cancelled = true;
     };
   }, [isBlank, key, text, repository]);
+
+  // The cleanup of a layout effect runs before the elements are removed, unlike that of `useEffect`.
+  useLayoutEffect(() => onRemove, [onRemove]);
 
   const result = loaded?.key === key ? loaded.result : null;
   let content: ReactNode;
@@ -75,6 +92,7 @@ function Preview({
   return (
     <div
       className="markdown-preview"
+      style={{ minHeight }}
       role="region"
       aria-label="Preview"
       onClick={(event) => {
@@ -118,15 +136,27 @@ export function MarkdownField({
   onOpenUrl: (url: string) => void;
 }) {
   const [previewing, setPreviewing] = useState(false);
+  const [textHeight, setTextHeight] = useState(0);
   const [lastValue, setLastValue] = useState(value);
   const fieldRef = useRef<HTMLDivElement>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
+  /** Whether the focus was in this field when the preview was removed. */
+  const hadFocusRef = useRef(false);
 
   if (value !== lastValue) {
     setLastValue(value);
     // Nothing can be typed in the preview, so the text was sent: start over.
     if (value === "") setPreviewing(false);
   }
+
+  const rememberFocus = useCallback(() => {
+    hadFocusRef.current = fieldRef.current?.contains(document.activeElement) ?? false;
+  }, []);
+
+  // Back from the preview: without the focus, what is typed next would run as shortcuts of the app.
+  useLayoutEffect(() => {
+    if (!previewing && hadFocusRef.current) textRef.current?.focus({ preventScroll: true });
+  }, [previewing]);
 
   const focusField = () => fieldRef.current?.focus({ preventScroll: true });
 
@@ -139,7 +169,15 @@ export function MarkdownField({
   return (
     // Focusable, so that keys still reach `onKeyDown` after a click in the preview.
     <div className="markdown-field" ref={fieldRef} tabIndex={-1} onKeyDown={onKeyDown}>
-      <div className="markdown-field-bar">
+      <div
+        className="markdown-field-bar"
+        onClick={(event) => {
+          // The label can't focus the text field while that is hidden.
+          if (previewing && event.target instanceof Element && event.target.closest("label")) {
+            write();
+          }
+        }}
+      >
         {label}
         <div className="kind-switch markdown-switch" role="group" aria-label="Write or preview">
           <button
@@ -155,6 +193,8 @@ export function MarkdownField({
             aria-pressed={previewing}
             className={previewing ? "selected" : undefined}
             onClick={(event) => {
+              // Already hidden, and without a height, if the preview is shown.
+              if (!previewing && textRef.current) setTextHeight(textRef.current.offsetHeight);
               setPreviewing(true);
               // WebKit doesn't focus a clicked button, and the text field is about to be hidden.
               if (document.activeElement !== event.currentTarget) focusField();
@@ -177,7 +217,14 @@ export function MarkdownField({
         onChange={(event) => onChange(event.target.value)}
       />
       {previewing && (
-        <Preview text={value} repository={repository} onOpenUrl={onOpenUrl} onRetry={focusField} />
+        <Preview
+          text={value}
+          repository={repository}
+          minHeight={textHeight}
+          onOpenUrl={onOpenUrl}
+          onRetry={focusField}
+          onRemove={rememberFocus}
+        />
       )}
     </div>
   );

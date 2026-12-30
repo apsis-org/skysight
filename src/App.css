@@ -2953,9 +2953,8 @@ kbd {
   font-size: 12px;
 }
 
-/* At least as high as the text field, also while loading. */
+/* At least as high as the text field, also while loading (`min-height` is set in MarkdownField). */
 .markdown-preview {
-  min-height: 140px;
   padding: 6px 9px;
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -3491,10 +3490,6 @@ kbd {
 .comment-form .new-issue-body {
   box-sizing: border-box;
   width: 100%;
-  min-height: 84px;
-}
-
-.comment-form .markdown-preview {
   min-height: 84px;
 }
 
