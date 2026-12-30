@@ -6,6 +6,7 @@ use specta::Type;
 use crate::error::AppError;
 
 const GRAPHQL_URL: &str = "https://api.github.com/graphql";
+const MARKDOWN_URL: &str = "https://api.github.com/markdown";
 
 /// Items fetched per request (the maximum GitHub allows).
 const PAGE_SIZE: usize = 100;
@@ -715,8 +716,18 @@ pub async fn try_send(
     token: &str,
     body: &serde_json::Value,
 ) -> Result<Reply, SendError> {
+    try_send_to(client, GRAPHQL_URL, token, body).await
+}
+
+/// Sends JSON to one of GitHub's API URLs.
+async fn try_send_to(
+    client: &reqwest::Client,
+    url: &str,
+    token: &str,
+    body: &serde_json::Value,
+) -> Result<Reply, SendError> {
     let response = client
-        .post(GRAPHQL_URL)
+        .post(url)
         .bearer_auth(token)
         .json(body)
         .send()
@@ -1324,6 +1335,31 @@ pub async fn item_detail(
         },
     });
     parse_detail(&post(client, token, &body).await?)
+}
+
+// ---- Preview of Markdown being written ----
+
+/// Request that renders Markdown the way issue bodies and comments are. `repository` (`owner/name`) is where references
+/// like `#123` point to; without it they stay plain text.
+fn markdown_request(text: &str, repository: Option<&str>) -> serde_json::Value {
+    let mut request = serde_json::json!({ "text": text, "mode": "gfm" });
+    if let Some(repository) = repository {
+        request["context"] = repository.into();
+    }
+    request
+}
+
+/// Renders Markdown to HTML with GitHub's REST API, which returns the HTML itself rather than JSON.
+pub async fn render_markdown(
+    client: &reqwest::Client,
+    token: &str,
+    text: &str,
+    repository: Option<&str>,
+) -> Result<String, AppError> {
+    let request = markdown_request(text, repository);
+    Ok(try_send_to(client, MARKDOWN_URL, token, &request)
+        .await?
+        .body)
 }
 
 // ---- What can be done with a PR (detail panel) ----
@@ -2158,6 +2194,18 @@ pub mod tests {
         assert_eq!(detail.review_count, 5);
         assert_eq!(detail.omitted_count, 44);
         assert_eq!(detail.comments.len(), 1);
+    }
+
+    #[test]
+    fn markdown_request_has_context_only_with_a_repository() {
+        assert_eq!(
+            markdown_request("See #38", Some("apsis-org/skysight")),
+            serde_json::json!({ "text": "See #38", "mode": "gfm", "context": "apsis-org/skysight" })
+        );
+        assert_eq!(
+            markdown_request("See #38", None),
+            serde_json::json!({ "text": "See #38", "mode": "gfm" })
+        );
     }
 
     #[test]

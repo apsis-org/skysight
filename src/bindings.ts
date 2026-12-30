@@ -16,6 +16,11 @@ export const commands = {
 	listRepos: (owner: string, options?: InvokeOptions) => typedError<RepoInfo[], AppError>(__TAURI_INVOKE("list_repos", { owner }, options)),
 	/**  Body and comments of one issue / PR (shown in the detail panel). `id` is the row's `id` in the list (GraphQL node ID). */
 	getItemDetail: (id: string, options?: InvokeOptions) => typedError<ItemDetail_Serialize, AppError>(__TAURI_INVOKE("get_item_detail", { id }, options)),
+	/**
+	 *  Renders Markdown to HTML as GitHub shows it (preview of a body or comment being written). `repository` (`owner/name`)
+	 *  is where references like `#123` point to; without it they aren't linked.
+	 */
+	renderMarkdown: (text: string, repository: string | null, options?: InvokeOptions) => typedError<string, AppError>(__TAURI_INVOKE("render_markdown", { text, repository }, options)),
 	/**  Current state of a PR and what you can do with it. `id` is the row's `id` in the list (GraphQL node ID). */
 	getPrStatus: (id: string, options?: InvokeOptions) => typedError<PrStatus_Serialize, AppError>(__TAURI_INVOKE("get_pr_status", { id }, options)),
 	/**

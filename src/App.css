@@ -2922,6 +2922,44 @@ kbd {
   resize: vertical;
 }
 
+/* Markdown text field, with a switch above it that shows a preview in its place. */
+.markdown-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  outline: none;
+}
+
+.markdown-field-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.markdown-field-bar .picker-label {
+  margin-bottom: 0;
+}
+
+.markdown-switch {
+  height: 24px;
+  margin-left: auto;
+}
+
+.markdown-switch button {
+  height: 22px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+/* At least as high as the text field, also while loading (`min-height` is set in MarkdownField). */
+.markdown-preview {
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
 /* Name on the left; on the right, a button with the chosen values that opens the choices above it. */
 .choice-field-button {
   display: flex;
