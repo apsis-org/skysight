@@ -32,6 +32,19 @@ pub enum AppError {
     /// Creating an issue was sent, but the reply doesn't tell whether it worked (connection lost, timeout, 5xx, unreadable).
     #[error("The issue may have been created: {0}")]
     MaybeCreated(String),
+    /// GitHub refused a comment, merge, close or reopen of a PR, or could not be reached. Nothing was changed.
+    #[error("Cannot change the PR: {0}")]
+    PrAction(String),
+    /// A comment was sent, but the reply doesn't tell whether it was posted.
+    #[error("The comment may have been posted: {0}")]
+    MaybeCommented(String),
+    /// A merge, close or reopen was sent, but neither the reply nor the PR's state afterwards could be read.
+    #[error("The PR may have been changed: {0}")]
+    PrOutcomeUnknown(String),
+    /// A merge, close or reopen was sent without a clear reply, and the PR didn't show the change when read afterwards.
+    /// GitHub may still be working on it.
+    #[error("The PR doesn't show the change: {0}")]
+    PrUnchanged(String),
     /// The token lacks the `project` scope, which changing projects needs (`read:project` is not enough).
     #[error("The token lacks the project scope")]
     MissingProjectScope,
@@ -44,6 +57,14 @@ pub enum AppError {
 }
 
 impl AppError {
+    /// Whether an action on a PR may have been carried out, or may still be, despite this error.
+    pub fn may_have_changed_pr(&self) -> bool {
+        matches!(
+            self,
+            AppError::MaybeCommented(_) | AppError::PrOutcomeUnknown(_) | AppError::PrUnchanged(_)
+        )
+    }
+
     /// Whether this is an auth or connection error. It happens the same way for every tab, so it is treated as app-wide status rather than per tab.
     pub fn is_connection(&self) -> bool {
         matches!(

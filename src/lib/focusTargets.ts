@@ -24,6 +24,31 @@ export function isInDetail(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest(".detail") !== null;
 }
 
+/** Controls of the detail panel that Tab moves between: its buttons and fields, not the links inside the conversation. */
+const DETAIL_CONTROLS =
+  ".detail :is(button:not([disabled]), select:not([disabled]), textarea:not([disabled]))";
+
+/**
+ * Focuses the next (or previous) control of the detail panel, wrapping around past the ends.
+ * Done here rather than left to the browser: WebKit skips buttons unless macOS's "Keyboard navigation" is on.
+ */
+export function stepDetailFocus(delta: 1 | -1): void {
+  const controls = [...document.querySelectorAll<HTMLElement>(DETAIL_CONTROLS)].filter(
+    (control) => !control.closest(".markdown") && control.getClientRects().length > 0,
+  );
+  const active = document.activeElement;
+  // The focus may also be on the panel's body or on a link, from where the nearest control in that direction is next.
+  const side = delta > 0 ? Node.DOCUMENT_POSITION_FOLLOWING : Node.DOCUMENT_POSITION_PRECEDING;
+  const ahead = controls.filter(
+    (control) => active && active.compareDocumentPosition(control) & side,
+  );
+  const target =
+    delta > 0
+      ? (ahead[0] ?? controls[0])
+      : (ahead[ahead.length - 1] ?? controls[controls.length - 1]);
+  target?.focus();
+}
+
 /** Focuses the selected tab in the tab bar. Returns `true` on success. */
 export function focusActiveTab(): boolean {
   const tab = document.querySelector<HTMLElement>('.tabs [role="tab"][aria-selected="true"]');

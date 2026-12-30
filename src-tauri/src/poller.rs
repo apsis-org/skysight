@@ -20,7 +20,10 @@ use crate::config::{self, Config, OwnerConfig, QuerySpec, Selection, View};
 use crate::create::{self, CreatedIssue, NewIssue};
 use crate::edit::{self, Delta, EditChoice, EditField, EditKey, EditTarget, Outgoing};
 use crate::error::AppError;
-use crate::github::{self, Item, ItemDetail, ItemKind, RateLimit, RepoInfo, SearchOutcome, Viewer};
+use crate::github::{
+    self, Item, ItemDetail, ItemKind, PrStatus, RateLimit, RepoInfo, SearchOutcome, Viewer,
+};
+use crate::pr_action::{self, PrAction, PrActionResult};
 use crate::view::{self, FilterChoices, ViewResult};
 
 /// How often to check whether a refresh is needed. Waking from sleep is also noticed at this interval.
@@ -41,16 +44,16 @@ const HOLD: Duration = Duration::from_secs(11);
 /// How long quitting waits for changes to be sent.
 const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Waits between looking for an issue just created. GitHub's search finds it only after a while.
-const FIND_CREATED_AFTER: [Duration; 5] = [
+/// Waits before each refetch after an issue was created or a PR changed. GitHub's search shows it only after a while.
+const REFETCH_AFTER: [Duration; 5] = [
     Duration::from_secs(2),
     Duration::from_secs(4),
     Duration::from_secs(8),
     Duration::from_secs(15),
     Duration::from_secs(15),
 ];
-/// Stops looking for an issue just created after this, including the time the searches take.
-const FIND_CREATED_TIMEOUT: Duration = Duration::from_secs(60);
+/// Stops those refetches after this, including the time the searches take.
+const REFETCH_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Results of a tab's searches changed. The frontend refetches the view it shows with `get_section`.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
@@ -190,25 +193,121 @@ fn active_searches(config: &Config) -> Vec<Search> {
         .collect()
 }
 
-/// Searches for issues in the owner's tab. Empty if the tab is hidden or has no issue views.
-fn issue_searches(config: &Config, owner: &str) -> Vec<Search> {
+/// Searches of one kind in the owner's tab. Empty if the tab is hidden or has no views of that kind.
+fn kind_searches(config: &Config, owner: &str, kind: ItemKind) -> Vec<Search> {
     active_searches(config)
         .into_iter()
-        .filter(|s| s.kind == ItemKind::Issues && s.owner.eq_ignore_ascii_case(owner))
+        .filter(|s| s.kind == kind && s.owner.eq_ignore_ascii_case(owner))
         .collect()
 }
 
-/// Those of the searches that have not found the item.
-fn searches_without(cache: &Cache, searches: Vec<Search>, item_id: &str) -> Vec<Search> {
+/// The item as each of the searches found it. `None` for those that have not found it.
+fn found_by<'a>(
+    cache: &Cache,
+    searches: &'a [Search],
+    item_id: &str,
+) -> Vec<(&'a Search, Option<Item>)> {
     searches
-        .into_iter()
-        .filter(|s| {
-            !cache
-                .get_fetched(&s.query)
+        .iter()
+        .map(|search| {
+            let item = cache
+                .get_fetched(&search.query)
                 .and_then(|stored| stored.result.clone())
-                .is_some_and(|result| result.items.iter().any(|item| item.id == item_id))
+                .and_then(|result| result.items.iter().find(|i| i.id == item_id).cloned());
+            (search, item)
         })
         .collect()
+}
+
+/// What a search has to show before it is no longer refetched after a change.
+#[derive(Debug, Clone, PartialEq)]
+enum Awaited {
+    /// The item.
+    Present,
+    /// The item, updated later than this (empty for any time).
+    PresentSince(String),
+    /// Not the item.
+    Gone,
+    /// If it shows the item, one updated later than this.
+    UpdatedSince(String),
+}
+
+impl Awaited {
+    /// What to wait for after an action on a PR. `before` is when the PR was last updated according to the list.
+    fn after(action: &PrAction, before: String) -> Self {
+        match action {
+            PrAction::Comment { .. } => Awaited::UpdatedSince(before),
+            PrAction::Merge { .. } | PrAction::Close => Awaited::Gone,
+            // The row from before the PR was closed may still be there, about to disappear.
+            PrAction::Reopen => Awaited::PresentSince(before),
+        }
+    }
+
+    /// What to wait for when this replaces a wait for an earlier change to the same item. A comment doesn't change whether
+    /// a list has the PR, so the lists still have to catch up with it being merged, closed or reopened just before.
+    fn replacing(self, earlier: &Awaited) -> Self {
+        match (self, earlier) {
+            (Awaited::UpdatedSince(_), Awaited::Gone) => Awaited::Gone,
+            (Awaited::UpdatedSince(time), Awaited::PresentSince(_)) => Awaited::PresentSince(time),
+            (awaited, _) => awaited,
+        }
+    }
+
+    fn is_shown(&self, item: Option<&Item>) -> bool {
+        match self {
+            Awaited::Present => item.is_some(),
+            Awaited::PresentSince(time) => item.is_some_and(|i| i.updated_at > *time),
+            Awaited::Gone => item.is_none(),
+            Awaited::UpdatedSince(time) => item.is_none_or(|i| i.updated_at > *time),
+        }
+    }
+}
+
+/// Those of the searches that don't show the change yet.
+fn searches_awaiting(
+    cache: &Cache,
+    searches: &[Search],
+    item_id: &str,
+    awaited: &Awaited,
+) -> Vec<Search> {
+    found_by(cache, searches, item_id)
+        .into_iter()
+        .filter(|(_, item)| !awaited.is_shown(item.as_ref()))
+        .map(|(search, _)| search.clone())
+        .collect()
+}
+
+/// Which change of each item is being waited for, so that a later change to the same item replaces it.
+#[derive(Default)]
+struct Refetches {
+    latest: HashMap<String, (u64, Awaited)>,
+    last: u64,
+}
+
+impl Refetches {
+    /// Returns the refetch's number and what it has to wait for, considering the one it replaces.
+    fn start(&mut self, item_id: &str, awaited: Awaited) -> (u64, Awaited) {
+        let awaited = match self.latest.get(item_id) {
+            Some((_, earlier)) => awaited.replacing(earlier),
+            None => awaited,
+        };
+        self.last += 1;
+        self.latest
+            .insert(item_id.to_string(), (self.last, awaited.clone()));
+        (self.last, awaited)
+    }
+
+    fn is_latest(&self, item_id: &str, refetch: u64) -> bool {
+        self.latest
+            .get(item_id)
+            .is_some_and(|(latest, _)| *latest == refetch)
+    }
+
+    fn finish(&mut self, item_id: &str, refetch: u64) {
+        if self.is_latest(item_id, refetch) {
+            self.latest.remove(item_id);
+        }
+    }
 }
 
 /// Searches that have no result yet (what to fetch after the views were changed).
@@ -337,8 +436,10 @@ pub struct Engine {
     fetch_locks: Mutex<HashMap<String, FetchLock>>,
     /// Locks so changes to the same field of the same item are sent one at a time.
     edit_locks: Mutex<HashMap<EditKey, FetchLock>>,
-    /// Held for reading while an issue is being created and added to projects, so quitting can wait for it.
-    creating: tokio::sync::RwLock<()>,
+    /// Held for reading while an issue is being created or a PR changed, so quitting can wait for it.
+    sending: tokio::sync::RwLock<()>,
+    /// Refetches waiting for a change to show up in the lists.
+    refetches: Mutex<Refetches>,
     /// Set while quitting: the UI is going away, so it is no longer notified of changes.
     quitting: AtomicBool,
 }
@@ -399,7 +500,8 @@ impl Engine {
             viewer: RwLock::new(None),
             fetch_locks: Mutex::new(HashMap::new()),
             edit_locks: Mutex::new(HashMap::new()),
-            creating: tokio::sync::RwLock::new(()),
+            sending: tokio::sync::RwLock::new(()),
+            refetches: Mutex::new(Refetches::default()),
             quitting: AtomicBool::new(false),
         })
     }
@@ -893,7 +995,7 @@ impl Engine {
     ) -> Result<CreatedIssue, AppError> {
         let gh_path = self.gh_path()?;
         let client = &self.client;
-        let creating = self.creating.read().await;
+        let sending = self.sending.read().await;
         let (id, created) = create::create(
             issue,
             || self.token(gh_path.clone()),
@@ -901,33 +1003,122 @@ impl Engine {
             |token, body| async move { github::try_send(client, &token, &body).await },
         )
         .await?;
-        drop(creating);
-        let engine = Arc::clone(self);
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            let finding = engine.find_created(&app, &owner, &id);
-            // The issue may match no view, so not finding it is fine.
-            let _ = tokio::time::timeout(FIND_CREATED_TIMEOUT, finding).await;
-        });
+        drop(sending);
+        self.refetch_until(app, owner, ItemKind::Issues, id, Awaited::Present);
         Ok(created)
     }
 
-    async fn find_created(&self, app: &AppHandle, owner: &str, id: &str) {
-        for wait in FIND_CREATED_AFTER {
+    /// Refetches the lists of one kind in `owner`'s tab in the background until they show a change to the item.
+    fn refetch_until(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        owner: SectionId,
+        kind: ItemKind,
+        item_id: String,
+        awaited: Awaited,
+    ) {
+        let started = self
+            .refetches
+            .lock()
+            .map(|mut r| r.start(&item_id, awaited));
+        let Ok((refetch, awaited)) = started else {
+            return;
+        };
+        let engine = Arc::clone(self);
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let refetching = engine.refetch(&app, &owner, kind, &item_id, &awaited, refetch);
+            // Some lists may never show it, so giving up is fine.
+            let _ = tokio::time::timeout(REFETCH_TIMEOUT, refetching).await;
+            if let Ok(mut refetches) = engine.refetches.lock() {
+                refetches.finish(&item_id, refetch);
+            }
+        });
+    }
+
+    async fn refetch(
+        &self,
+        app: &AppHandle,
+        owner: &str,
+        kind: ItemKind,
+        item_id: &str,
+        awaited: &Awaited,
+        refetch: u64,
+    ) {
+        for wait in REFETCH_AFTER {
             tokio::time::sleep(wait).await;
+            let is_latest = self
+                .refetches
+                .lock()
+                .is_ok_and(|r| r.is_latest(item_id, refetch));
             // Leave it to the next refresh when close to the rate limit.
-            if self.status().is_ok_and(|s| s.slowed_down) {
+            if !is_latest || self.status().is_ok_and(|s| s.slowed_down) {
                 return;
             }
             let searches = self
-                .read_config(|state| issue_searches(&state.config, owner))
+                .read_config(|state| kind_searches(&state.config, owner, kind))
                 .unwrap_or_default();
-            let remaining = searches_without(&self.cache, searches, id);
+            let remaining = searches_awaiting(&self.cache, &searches, item_id, awaited);
             if remaining.is_empty() {
                 return;
             }
             self.fetch_searches(app, remaining, now()).await;
         }
+    }
+
+    // ---- Changing PRs ----
+
+    /// Current state of a PR and what you can do with it. Not cached.
+    pub async fn pr_status(&self, id: &str) -> Result<PrStatus, AppError> {
+        let gh_path = self.gh_path()?;
+        let client = &self.client;
+        self.with_token(gh_path, |token| async move {
+            github::pr_status(client, &token, id).await
+        })
+        .await
+    }
+
+    /// Comments on, merges, closes or reopens a PR, then refetches the PR lists of `owner`'s tab in the background until
+    /// they show it. Also if it failed but may have been done anyway.
+    pub async fn run_pr_action(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        owner: SectionId,
+        id: String,
+        action: &PrAction,
+    ) -> Result<PrActionResult, AppError> {
+        let (gh_path, searches) = self.read_config(|state| {
+            (
+                state.config.gh_path.clone(),
+                kind_searches(&state.config, &owner, ItemKind::Prs),
+            )
+        })?;
+        let before = found_by(&self.cache, &searches, &id)
+            .into_iter()
+            .filter_map(|(_, item)| item.map(|i| i.updated_at))
+            .max()
+            .unwrap_or_default();
+        let client = &self.client;
+        let sending = self.sending.read().await;
+        let result = pr_action::run(
+            &id,
+            action,
+            || self.token(gh_path.clone()),
+            || self.tokens.invalidate(),
+            |token, body| async move { github::try_send(client, &token, &body).await },
+            tokio::time::sleep,
+        )
+        .await;
+        drop(sending);
+        if result
+            .as_ref()
+            .err()
+            .is_none_or(AppError::may_have_changed_pr)
+        {
+            let awaited = Awaited::after(action, before);
+            self.refetch_until(app, owner, ItemKind::Prs, id, awaited);
+        }
+        result
     }
 
     // ---- Changing items ----
@@ -1073,7 +1264,7 @@ impl Engine {
         }
     }
 
-    /// Sends what hasn't been sent yet and finishes creating an issue before the app quits, waiting up to `QUIT_TIMEOUT`.
+    /// Sends what hasn't been sent yet and finishes creating an issue or changing a PR before the app quits, waiting up to `QUIT_TIMEOUT`.
     pub fn finish_edits(&self, app: &AppHandle) {
         self.quitting.store(true, Ordering::Relaxed);
         let unfinished = self
@@ -1087,7 +1278,7 @@ impl Engine {
         let sending =
             futures::future::join_all(unfinished.iter().map(|key| self.send_edits(app, key)));
         tauri::async_runtime::block_on(async {
-            let finishing = futures::future::join(sending, self.creating.write());
+            let finishing = futures::future::join(sending, self.sending.write());
             if tokio::time::timeout(QUIT_TIMEOUT, finishing).await.is_err() {
                 eprintln!("Quit before every change was sent");
             }
@@ -1305,11 +1496,11 @@ mod tests {
 ",
         )
         .unwrap();
-        let searches = issue_searches(&config, "O");
+        let searches = kind_searches(&config, "O", ItemKind::Issues);
         assert_eq!(queries(&searches), [ALL, MINE]);
 
         let cache = Cache::default();
-        let remaining = || searches_without(&cache, searches.clone(), "new");
+        let remaining = || searches_awaiting(&cache, &searches, "new", &Awaited::Present);
         assert_eq!(queries(&remaining()), [ALL, MINE]);
         put(&cache, ALL);
         assert_eq!(queries(&remaining()), [ALL, MINE]);
@@ -1325,14 +1516,97 @@ mod tests {
         assert!(remaining().is_empty());
 
         config.set_hidden("o", true).unwrap();
-        assert!(issue_searches(&config, "o").is_empty());
+        assert!(kind_searches(&config, "o", ItemKind::Issues).is_empty());
         assert!(
-            FIND_CREATED_AFTER
+            REFETCH_AFTER
                 .iter()
                 .map(|wait| *wait + SEARCHING)
                 .sum::<Duration>()
-                <= FIND_CREATED_TIMEOUT
+                <= REFETCH_TIMEOUT
         );
+    }
+
+    #[test]
+    fn refetches_until_the_lists_show_a_change_to_a_pr() {
+        let config = parse(TWO_VIEWS);
+        let searches = kind_searches(&config, "o", ItemKind::Prs);
+        assert_eq!(queries(&searches), [ME, REVIEW]);
+        let cache = Cache::default();
+        let show = |query: &str, updated_at: Option<&str>| {
+            let items = updated_at.map(|at| crate::cache::tests::item("pr", at));
+            let stored = crate::cache::tests::stored(1, items.into_iter().collect());
+            cache.put(query, Arc::new(stored), 0.0);
+        };
+        let remaining = |action: &PrAction| -> Vec<String> {
+            let awaited = Awaited::after(action, "2".into());
+            searches_awaiting(&cache, &searches, "pr", &awaited)
+                .into_iter()
+                .map(|s| s.query)
+                .collect()
+        };
+        let comment = PrAction::Comment { body: "Hi".into() };
+
+        show(ME, Some("2"));
+        show(REVIEW, None);
+        assert_eq!(remaining(&PrAction::Close), [ME]);
+        assert_eq!(remaining(&comment), [ME], "only where it is listed");
+        assert_eq!(
+            remaining(&PrAction::Reopen),
+            [ME, REVIEW],
+            "the row may be from before it was closed"
+        );
+
+        show(ME, Some("3"));
+        assert!(remaining(&comment).is_empty());
+        assert_eq!(remaining(&PrAction::Reopen), [REVIEW]);
+        assert_eq!(remaining(&PrAction::Close), [ME]);
+
+        show(ME, None);
+        assert!(remaining(&PrAction::Close).is_empty());
+    }
+
+    #[test]
+    fn a_later_change_replaces_the_refetch_of_the_same_item() {
+        let mut refetches = Refetches::default();
+        let (first, _) = refetches.start("a", Awaited::Present);
+        let (other, _) = refetches.start("b", Awaited::Present);
+        let (second, _) = refetches.start("a", Awaited::Present);
+        assert!(!refetches.is_latest("a", first));
+        assert!(refetches.is_latest("a", second) && refetches.is_latest("b", other));
+        refetches.finish("a", first);
+        assert!(refetches.is_latest("a", second), "still going");
+        refetches.finish("a", second);
+        assert!(!refetches.is_latest("a", second));
+    }
+
+    #[test]
+    fn a_comment_keeps_waiting_for_the_change_before_it() {
+        let comment = PrAction::Comment { body: "Hi".into() };
+        let merge = PrAction::Merge {
+            method: github::MergeMethod::Squash,
+            head_oid: "abc".into(),
+        };
+        let mut refetches = Refetches::default();
+        let mut start = |action: &PrAction, before: &str| {
+            let awaited = Awaited::after(action, before.into());
+            refetches.start("pr", awaited).1
+        };
+        // The search may already show the comment, but still have the closed PR.
+        assert_eq!(start(&PrAction::Close, "1"), Awaited::Gone);
+        assert_eq!(start(&comment, "1"), Awaited::Gone);
+        assert_eq!(start(&comment, "2"), Awaited::Gone, "however many");
+        // Not being listed doesn't mean that the comment is shown.
+        let since = |time: &str| Awaited::PresentSince(time.into());
+        assert_eq!(start(&PrAction::Reopen, "2"), since("2"));
+        assert_eq!(start(&comment, "3"), since("3"));
+        assert_eq!(start(&merge, "3"), Awaited::Gone);
+
+        // Nothing to keep waiting for once the lists have caught up.
+        let mut refetches = Refetches::default();
+        let (closed, _) = refetches.start("pr", Awaited::Gone);
+        refetches.finish("pr", closed);
+        let updated = Awaited::after(&comment, "3".into());
+        assert_eq!(refetches.start("pr", updated.clone()).1, updated);
     }
 
     #[test]

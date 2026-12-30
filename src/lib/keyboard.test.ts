@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type KeyInput, cycleIndex, keyToAction, moveSelection } from "./keyboard";
+import { type KeyInput, cycleIndex, keyToAction, moveFromRemoved, moveSelection } from "./keyboard";
 
 const press = (key: string, extra: Partial<KeyInput> = {}): KeyInput => ({
   key,
@@ -78,6 +78,21 @@ describe("cycleIndex", () => {
     expect(cycleIndex(-1, 1, 3)).toBe(0);
     expect(cycleIndex(-1, -1, 3)).toBe(2);
     expect(cycleIndex(0, 1, 0)).toBe(-1);
+  });
+});
+
+describe("moveFromRemoved", () => {
+  it("continues from where the row was", () => {
+    // Row 2 of 0–4 disappeared, so 0–3 are left.
+    expect(moveFromRemoved(2, 1, 4)).toBe(2);
+    expect(moveFromRemoved(2, -1, 4)).toBe(1);
+  });
+
+  it("stops at the ends", () => {
+    expect(moveFromRemoved(4, 1, 4)).toBe(3);
+    expect(moveFromRemoved(0, -1, 4)).toBe(0);
+    expect(moveFromRemoved(9, -1, 2)).toBe(1);
+    expect(moveFromRemoved(0, 1, 0)).toBe(-1);
   });
 });
 

@@ -21,6 +21,14 @@ export function errorMessage(error: AppError): string {
       return `Could not create the issue: ${error.message}`;
     case "maybeCreated":
       return `The issue may have been created already. Check GitHub before you try again. (${error.message})`;
+    case "prAction":
+      return `GitHub didn't accept this: ${error.message}`;
+    case "maybeCommented":
+      return `The comment may have been posted already. Check the conversation before you send it again. (${error.message})`;
+    case "prOutcomeUnknown":
+      return `GitHub didn't confirm this, and the PR could not be read afterwards. Check its state before you try again. (${error.message})`;
+    case "prUnchanged":
+      return `GitHub didn't confirm this, and it may still go through. ${error.message}`;
     case "missingProjectScope":
       return "Changing projects needs an extra permission. Run gh auth refresh -s project in a terminal, then try again.";
     case "urlNotAllowed":

@@ -10,8 +10,9 @@ use crate::config::{Selection, View};
 use crate::create::{CreatedIssue, NewIssue};
 use crate::edit::{Delta, EditChoice, EditField, EditTarget};
 use crate::error::AppError;
-use crate::github::{ItemDetail, ItemKind, RepoInfo};
+use crate::github::{ItemDetail, ItemKind, PrStatus, RepoInfo};
 use crate::poller::{Engine, SectionData, SectionSummary, Status};
+use crate::pr_action::{PrAction, PrActionResult};
 use crate::view::FilterChoices;
 
 /// Only external URLs starting with this prefix are opened.
@@ -68,6 +69,27 @@ pub async fn list_repos(engine: EngineState<'_>, owner: String) -> Result<Vec<Re
 #[specta::specta]
 pub async fn get_item_detail(engine: EngineState<'_>, id: String) -> Result<ItemDetail, AppError> {
     engine.item_detail(&id).await
+}
+
+/// Current state of a PR and what you can do with it. `id` is the row's `id` in the list (GraphQL node ID).
+#[tauri::command]
+#[specta::specta]
+pub async fn get_pr_status(engine: EngineState<'_>, id: String) -> Result<PrStatus, AppError> {
+    engine.pr_status(&id).await
+}
+
+/// Comments on, merges, closes or reopens a PR. `owner` is the tab whose PR lists are then refetched until they show the
+/// change (notified via `section-updated`). Returns the PR's status after the change, and the comment if one was posted.
+#[tauri::command]
+#[specta::specta]
+pub async fn run_pr_action(
+    app: AppHandle,
+    engine: EngineState<'_>,
+    owner: SectionId,
+    id: String,
+    action: PrAction,
+) -> Result<PrActionResult, AppError> {
+    engine.run_pr_action(&app, owner, id, &action).await
 }
 
 /// Fetches the searches that have no result yet, without waiting for them to finish.

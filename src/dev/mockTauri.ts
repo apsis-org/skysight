@@ -11,6 +11,7 @@ import { CONDITION_OPTIONS } from "../lib/repoPicker";
 import { viewFilterValues } from "../lib/views";
 import type {
   AppError,
+  Comment_Serialize as Comment,
   Condition,
   CreatedIssue_Serialize as CreatedIssue,
   Delta_Serialize as Delta,
@@ -19,11 +20,15 @@ import type {
   EditTarget,
   EditValue_Serialize as EditValue,
   FilterChoices,
+  ItemDetail_Serialize as ItemDetail,
   Item_Serialize as Item,
   ItemKind,
   Label,
   LinkedItem,
   NewIssue_Serialize as NewIssue,
+  PrAction,
+  PrActionResult_Serialize as PrActionResult,
+  PrStatus_Serialize as PrStatus,
   Project,
   RepoInfo,
   SectionData_Serialize as SectionData,
@@ -99,6 +104,27 @@ function item(
     canAssign: !repository.endsWith("/infra"),
     ...rest,
   };
+}
+
+/** Build a PR row for checking what can be done with it. */
+function pullRequest(
+  repository: string,
+  number: number,
+  title: string,
+  updatedAgo: number,
+  rest: Partial<Item> = {},
+): Item {
+  return item(repository, number, title, {
+    isPullRequest: true,
+    updatedAgo,
+    createdAgo: updatedAgo + DAY,
+    additions: 24,
+    deletions: 8,
+    baseRef: "main",
+    headRef: `topic-${number}`,
+    checks: "SUCCESS",
+    ...rest,
+  });
 }
 
 function linked(repository: string, number: number, title: string, state = "OPEN"): LinkedItem {
@@ -265,6 +291,21 @@ const PRS: Record<string, Item[]> = {
       headRef: "feature/og-images",
       checks: "PENDING",
     }),
+    // One for each case of the merge button. What GitHub says about them is in PR_STATUS.
+    pullRequest(
+      `${VIEWER}/field-notes`,
+      123,
+      "Failing checks: rewrite the link checker",
+      3 * HOUR,
+      {
+        checks: "FAILURE",
+      },
+    ),
+    pullRequest(`${VIEWER}/ledger-cli`, 12, "Conflicts: rename the import module", 6 * HOUR),
+    pullRequest(`${VIEWER}/ledger-cli`, 13, "Merge queue: cache exchange rates", 7 * HOUR),
+    pullRequest(`${VIEWER}/ledger-cli`, 14, "Unknown result: drop the old CSV parser", 8 * HOUR),
+    pullRequest(`${VIEWER}/ledger-cli`, 15, "Pushed meanwhile: validate dates", 9 * HOUR),
+    pullRequest(`${VIEWER}/ledger-cli`, 16, "Never worked out: update the changelog", 10 * HOUR),
   ],
   [ORG]: [
     item(`${ORG}/dock-api`, 515, "Make webhook handler idempotent", {
@@ -569,6 +610,8 @@ function editValue(id: string, name: string, rest: Partial<EditValue> = {}): Edi
 
 /** Finds the row and replaces it with the result of `change`. */
 function updateItem(id: string, change: (target: Item) => Item): void {
+  const opened = changedPrs.get(id);
+  if (opened) changedPrs.set(id, change(opened));
   for (const lists of [ISSUES, PRS]) {
     for (const items of Object.values(lists)) {
       const index = items.findIndex((i) => i.id === id);
@@ -650,6 +693,120 @@ async function createIssue(owner: string, issue: NewIssue): Promise<CreatedIssue
   };
 }
 
+/** PRs that GitHub doesn't let you merge as they are. */
+const PR_STATUS: Record<string, Partial<PrStatus>> = {
+  [`${VIEWER}/ledger-cli#12`]: { mergeability: "conflicting" },
+  [`${VIEWER}/ledger-cli#13`]: { mergeability: "queue" },
+  [`${VIEWER}/ledger-cli#16`]: { mergeability: "unknown" },
+  [`${ORG}/dock-api#515`]: { mergeability: "blocked" },
+  [`${ORG}/dock-web#1209`]: { mergeability: "blocked" },
+  [`${ORG}/dock-web#1196`]: { mergeability: "behind" },
+  // No write access, as in `item`.
+  [`${ORG}/infra#80`]: { canMerge: false, canClose: false },
+};
+/** Merging, closing, or reopening this PR ends without telling whether it was done. */
+const UNKNOWN_OUTCOME_PR = `${VIEWER}/ledger-cli#14`;
+/** Merging this PR is refused because of a new commit. */
+const PUSHED_PR = `${VIEWER}/ledger-cli#15`;
+/** Commenting this ends without telling whether it was posted. */
+const UNKNOWN_OUTCOME_COMMENT = "timeout";
+
+/** PRs changed in the detail panel. They stay here after leaving the list. */
+const changedPrs = new Map<string, Item>();
+/** Comments posted here. */
+const posted = new Map<string, Comment[]>();
+
+function findItem(id: string): Item {
+  const found =
+    changedPrs.get(id) ??
+    [ISSUES, PRS].flatMap((lists) => Object.values(lists).flat()).find((i) => i.id === id);
+  if (!found) throw new Error(`mockTauri: unknown item ${id}`);
+  return found;
+}
+
+function itemDetail(id: string): ItemDetail {
+  const target = findItem(id);
+  const comments = posted.get(id) ?? [];
+  return {
+    bodyHtml: `<p>Description of <strong>${target.repository}#${target.number}</strong>.</p>`,
+    comments,
+    commentCount: comments.length,
+    reviewCount: 0,
+    omittedCount: 0,
+  };
+}
+
+function prStatus(id: string): PrStatus {
+  const { state, isDraft, updatedAt, reviewDecision, checks } = findItem(id);
+  const status: PrStatus = {
+    state,
+    isDraft,
+    updatedAt,
+    headOid: "0".repeat(40),
+    reviewDecision,
+    checks,
+    mergeability: isDraft ? "draft" : "ready",
+    mergeMethods: ["MERGE", "SQUASH", "REBASE"],
+    defaultMergeMethod: "SQUASH",
+    canComment: true,
+    canMerge: true,
+    canClose: true,
+    ...PR_STATUS[id],
+    canReopen: false,
+  };
+  const isOpen = state === "OPEN";
+  return {
+    ...status,
+    canMerge: status.canMerge && isOpen,
+    canClose: status.canClose && isOpen,
+    canReopen: state === "CLOSED",
+  };
+}
+
+async function runPrAction(owner: string, id: string, action: PrAction): Promise<PrActionResult> {
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  let comment: Comment | null = null;
+  if (action.kind === "comment") {
+    if (action.body === UNKNOWN_OUTCOME_COMMENT) {
+      return fail({ kind: "maybeCommented", message: "operation timed out" });
+    }
+    const paragraph = document.createElement("p");
+    paragraph.textContent = action.body;
+    const comments = posted.get(id) ?? [];
+    comment = {
+      author: person(VIEWER),
+      bodyHtml: paragraph.outerHTML,
+      createdAt: ago(0),
+      url: `${findItem(id).url}#issuecomment-${comments.length + 1}`,
+      reviewState: null,
+      threads: [],
+    };
+    posted.set(id, [...comments, comment]);
+  } else if (id === UNKNOWN_OUTCOME_PR) {
+    return fail({ kind: "prOutcomeUnknown", message: "operation timed out" });
+  } else if (action.kind === "merge" && id === PUSHED_PR) {
+    return fail({
+      kind: "prAction",
+      message: "Head branch was modified. Review and try the merge again.",
+    });
+  }
+  const before = findItem(id);
+  const changed = {
+    ...before,
+    state: { comment: before.state, merge: "MERGED", close: "CLOSED", reopen: "OPEN" }[action.kind],
+    updatedAt: ago(0),
+  };
+  changedPrs.set(id, changed);
+  // GitHub's search shows the change only after a while.
+  setTimeout(() => {
+    const latest = findItem(id);
+    const others = (PRS[owner] ?? []).filter((i) => i.id !== id);
+    PRS[owner] = latest.state === "OPEN" ? [...others, latest] : others;
+    void emit("section-updated", { sectionId: owner, kind: "prs" });
+  }, 3000);
+  return { status: prStatus(id), comment };
+}
+
 /** Changes that can be undone. The index is the change's ID. */
 const edits: { target: EditTarget; field: EditField; delta: Delta }[] = [];
 
@@ -696,6 +853,12 @@ function handle(cmd: string, args: Args): unknown {
       return filterChoices(String(args?.owner), args?.kind as ItemKind);
     case "get_edit_choices":
       return editChoices(String(args?.id), args?.field as EditField);
+    case "get_item_detail":
+      return itemDetail(String(args?.id));
+    case "get_pr_status":
+      return prStatus(String(args?.id));
+    case "run_pr_action":
+      return runPrAction(String(args?.owner), String(args?.id), args?.action as PrAction);
     case "get_new_issue_choices":
       return newIssueChoices(String(args?.repositoryId), args?.field as EditField);
     case "create_issue":

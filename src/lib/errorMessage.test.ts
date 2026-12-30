@@ -9,6 +9,23 @@ describe("errorMessage", () => {
     expect(unknown).toContain("may have been created");
     expect(unknown).toContain("Check GitHub");
   });
+
+  it("tells a refused comment from one that may have been posted", () => {
+    const refused = errorMessage({ kind: "prAction", message: "Conversation is locked" });
+    const unknown = errorMessage({ kind: "maybeCommented", message: "timed out" });
+    expect(refused).toContain("Conversation is locked");
+    expect(unknown).toContain("may have been posted");
+    expect(unknown).toContain("timed out");
+  });
+});
+
+describe("errorMessage for a PR that doesn't show a change", () => {
+  it("doesn't call it refused", () => {
+    const message = errorMessage({ kind: "prUnchanged", message: "The PR is still open." });
+    expect(message).toContain("may still go through");
+    expect(message).toContain("The PR is still open.");
+    expect(message).not.toContain("didn't accept");
+  });
 });
 
 describe("loadErrorMessage", () => {
