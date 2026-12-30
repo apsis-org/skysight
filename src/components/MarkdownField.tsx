@@ -10,6 +10,7 @@ import {
 import { flushSync } from "react-dom";
 import { type AppError, commands } from "../bindings";
 import { loadErrorMessage } from "../lib/errorMessage";
+import { type TextEdit, continueList, shiftList } from "../lib/markdownList";
 import { Markdown, followMarkdownLink } from "./Markdown";
 
 const NOTHING = "Nothing to preview";
@@ -104,6 +105,38 @@ function Preview({
       {content}
     </div>
   );
+}
+
+/** Enter and Tab in a list: continue it, and move items between levels. */
+function onListKey(event: KeyboardEvent<HTMLTextAreaElement>) {
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  // Keys used by an input method. WebKit sends the Enter that confirms a conversion after the composition ended, but with code 229.
+  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+  const field = event.currentTarget;
+  if (field.readOnly) return;
+  const { value, selectionStart: start, selectionEnd: end } = field;
+
+  if (event.key === "Enter" && !event.shiftKey) {
+    const edit = continueList(value, start, end);
+    if (!edit) return;
+    event.preventDefault();
+    replaceText(field, edit);
+  } else if (event.key === "Tab") {
+    // Otherwise Tab moves to the next control, as usual.
+    const edit = shiftList(value, start, end, event.shiftKey ? -1 : 1);
+    if (!edit) return;
+    event.preventDefault();
+    if (edit.text === value.slice(edit.from, edit.to)) return;
+    replaceText(field, edit);
+    field.setSelectionRange(edit.start, edit.end);
+  }
+}
+
+/** Unlike setting the value, this can be undone with ⌘Z. It also triggers `onChange`. */
+function replaceText(field: HTMLTextAreaElement, { from, to, text }: TextEdit) {
+  field.setSelectionRange(from, to);
+  if (text === "") document.execCommand("delete");
+  else document.execCommand("insertText", false, text);
 }
 
 /** Field for writing Markdown, which can be switched to a preview of how GitHub will show it. */
@@ -215,6 +248,7 @@ export function MarkdownField({
         readOnly={readOnly}
         hidden={previewing}
         onChange={(event) => onChange(event.target.value)}
+        onKeyDown={onListKey}
       />
       {previewing && (
         <Preview

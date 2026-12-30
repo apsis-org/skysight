@@ -103,6 +103,7 @@ Click **New issue** above the list of issues, or press `n`. Only the repository 
 
 - Repositories where you can't create issues, including archived ones, are not offered.
 - Labels and assignees need the Triage role or higher in the repository. Projects need the `project` scope, as described above.
+- Pressing `Enter` in a list item of the body starts the next item, and in an empty item goes back a level or ends the list. `Tab` and `Shift+Tab` move an item a level deeper or back; outside lists they move between the fields. This also works in PR comments.
 - **Preview** above the body shows it as it will look on GitHub. GitHub renders it, so this needs a connection. References like `#123` become links once a repository is chosen.
 - Issue templates are not loaded. To use one, follow the link to GitHub's own form in the dialog.
 - If the connection is lost or GitHub fails while the issue is being created, Skysight can't tell whether it was created. It says so and keeps what you entered; check GitHub before trying again.
