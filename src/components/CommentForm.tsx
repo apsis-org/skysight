@@ -1,11 +1,11 @@
-import type { AppError, PrAction } from "../bindings";
+import type { AppError } from "../bindings";
 import { errorMessage } from "../lib/errorMessage";
 import { focusDetail } from "../lib/focusTargets";
-import { commentAction } from "../lib/prActions";
+import { type ActionKind, type CommentAction, commentAction } from "../lib/prActions";
 import { updatePrWork } from "../lib/prWork";
 import { MarkdownField } from "./MarkdownField";
 
-/** Field for commenting on the PR in the detail panel, below the conversation. What is typed is kept per PR (`prWork`). */
+/** Field for commenting on the issue or PR in the detail panel, below the conversation. What is typed is kept per issue / PR (`prWork`). */
 export function CommentForm({
   id,
   repository,
@@ -16,18 +16,18 @@ export function CommentForm({
   onRun,
   onOpenUrl,
 }: {
-  /** ID of the PR. */
+  /** ID of the issue / PR. */
   id: string;
-  /** Repository of the PR (`owner/name`). */
+  /** Repository of the issue / PR (`owner/name`). */
   repository: string;
   draft: string;
   /** Whether you can comment. The field is also shown without it if something was typed, so that it isn't lost. */
   allowed: boolean;
-  /** What is being sent for this PR (including a merge, close or reopen). */
-  sending: PrAction["kind"] | null;
+  /** What is being sent for this issue / PR (including a merge, close or reopen). */
+  sending: ActionKind | null;
   /** Why the last comment failed. */
   error: AppError | null;
-  onRun: (action: PrAction) => Promise<void>;
+  onRun: (action: CommentAction) => Promise<void>;
   /** Open a github.com URL in the browser. */
   onOpenUrl: (url: string) => void;
 }) {

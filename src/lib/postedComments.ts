@@ -1,7 +1,7 @@
 import type { Comment_Serialize as Comment } from "../bindings";
 
 /**
- * Comments posted here that the conversation read from GitHub doesn't have yet, per PR (memory only). A read right after
+ * Comments posted here that the conversation read from GitHub doesn't have yet, per issue / PR (memory only). A read right after
  * posting may not include them.
  */
 const posted = new Map<string, readonly Comment[]>();

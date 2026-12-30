@@ -26,7 +26,7 @@ export function isInDetail(target: EventTarget | null): boolean {
 
 /** Controls of the detail panel that Tab moves between: its buttons and fields, not the links inside the conversation. */
 const DETAIL_CONTROLS =
-  ".detail :is(button:not([disabled]), select:not([disabled]), textarea:not([disabled]))";
+  ".detail :is(button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]))";
 
 /**
  * Focuses the next (or previous) control of the detail panel, wrapping around past the ends.

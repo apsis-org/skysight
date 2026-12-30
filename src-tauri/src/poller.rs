@@ -21,9 +21,10 @@ use crate::create::{self, CreatedIssue, NewIssue};
 use crate::edit::{self, Delta, EditChoice, EditField, EditKey, EditTarget, Outgoing};
 use crate::error::AppError;
 use crate::github::{
-    self, Item, ItemDetail, ItemKind, PrStatus, RateLimit, RepoInfo, SearchOutcome, Viewer,
+    self, IssueCandidate, Item, ItemDetail, ItemKind, ItemStatus, RateLimit, RepoInfo,
+    SearchOutcome, Viewer,
 };
-use crate::pr_action::{self, PrAction, PrActionResult};
+use crate::pr_action::{self, Action, Done};
 use crate::view::{self, FilterChoices, ViewResult};
 
 /// How often to check whether a refresh is needed. Waking from sleep is also noticed at this interval.
@@ -233,22 +234,24 @@ enum Awaited {
 }
 
 impl Awaited {
-    /// What to wait for after an action on a PR. `before` is when the PR was last updated according to the list.
-    fn after(action: &PrAction, before: String) -> Self {
-        match action {
-            PrAction::Comment { .. } => Awaited::UpdatedSince(before),
-            PrAction::Merge { .. } | PrAction::Close => Awaited::Gone,
-            // The row from before the PR was closed may still be there, about to disappear.
-            PrAction::Reopen => Awaited::PresentSince(before),
+    /// What to wait for after an action on an issue / PR. `before` is when it was last updated according to the list.
+    fn after(action: &impl Action, before: String) -> Self {
+        match action.wanted_state() {
+            None => Awaited::UpdatedSince(before),
+            // The row from before it was closed may still be there, about to disappear.
+            Some("OPEN") => Awaited::PresentSince(before),
+            Some(_) => Awaited::Gone,
         }
     }
 
     /// What to wait for when this replaces a wait for an earlier change to the same item. A comment doesn't change whether
-    /// a list has the PR, so the lists still have to catch up with it being merged, closed or reopened just before.
+    /// a list has the item, so the lists still have to catch up with it being created, merged, closed or reopened just before.
     fn replacing(self, earlier: &Awaited) -> Self {
         match (self, earlier) {
             (Awaited::UpdatedSince(_), Awaited::Gone) => Awaited::Gone,
-            (Awaited::UpdatedSince(time), Awaited::PresentSince(_)) => Awaited::PresentSince(time),
+            (Awaited::UpdatedSince(time), Awaited::Present | Awaited::PresentSince(_)) => {
+                Awaited::PresentSince(time)
+            }
             (awaited, _) => awaited,
         }
     }
@@ -436,7 +439,7 @@ pub struct Engine {
     fetch_locks: Mutex<HashMap<String, FetchLock>>,
     /// Locks so changes to the same field of the same item are sent one at a time.
     edit_locks: Mutex<HashMap<EditKey, FetchLock>>,
-    /// Held for reading while an issue is being created or a PR changed, so quitting can wait for it.
+    /// Held for reading while an issue is being created or an action on an issue / PR sent, so quitting can wait for it.
     sending: tokio::sync::RwLock<()>,
     /// Refetches waiting for a change to show up in the lists.
     refetches: Mutex<Refetches>,
@@ -1080,31 +1083,47 @@ impl Engine {
         }
     }
 
-    // ---- Changing PRs ----
+    // ---- Acting on issues and PRs ----
 
-    /// Current state of a PR and what you can do with it. Not cached.
-    pub async fn pr_status(&self, id: &str) -> Result<PrStatus, AppError> {
+    /// Current state of an issue / PR and what you can do with it. Not cached.
+    pub async fn status_of<S: ItemStatus>(&self, id: &str) -> Result<S, AppError> {
         let gh_path = self.gh_path()?;
         let client = &self.client;
         self.with_token(gh_path, |token| async move {
-            github::pr_status(client, &token, id).await
+            github::status(client, &token, id).await
         })
         .await
     }
 
-    /// Comments on, merges, closes or reopens a PR, then refetches the PR lists of `owner`'s tab in the background until
+    /// Issues of a repository that the issue `id` can be closed as a duplicate of.
+    pub async fn duplicate_candidates(
+        &self,
+        id: &str,
+        repository: &str,
+        text: &str,
+    ) -> Result<Vec<IssueCandidate>, AppError> {
+        let gh_path = self.gh_path()?;
+        let client = &self.client;
+        self.with_token(gh_path, |token| async move {
+            github::duplicate_candidates(client, &token, repository, text, id).await
+        })
+        .await
+    }
+
+    /// Carries out an action on an issue / PR, then refetches the lists of its kind in `owner`'s tab in the background until
     /// they show it. Also if it failed but may have been done anyway.
-    pub async fn run_pr_action(
+    pub async fn run_action<A: Action>(
         self: &Arc<Self>,
         app: &AppHandle,
         owner: SectionId,
         id: String,
-        action: &PrAction,
-    ) -> Result<PrActionResult, AppError> {
+        action: &A,
+    ) -> Result<Done<A::Status>, AppError> {
+        let kind = A::Status::KIND;
         let (gh_path, searches) = self.read_config(|state| {
             (
                 state.config.gh_path.clone(),
-                kind_searches(&state.config, &owner, ItemKind::Prs),
+                kind_searches(&state.config, &owner, kind),
             )
         })?;
         let before = found_by(&self.cache, &searches, &id)
@@ -1127,10 +1146,10 @@ impl Engine {
         if result
             .as_ref()
             .err()
-            .is_none_or(AppError::may_have_changed_pr)
+            .is_none_or(AppError::may_have_changed_item)
         {
             let awaited = Awaited::after(action, before);
-            self.refetch_until(app, owner, ItemKind::Prs, id, awaited);
+            self.refetch_until(app, owner, kind, id, awaited);
         }
         result
     }
@@ -1389,6 +1408,8 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::issue_action::{CloseReason, IssueAction};
+    use crate::pr_action::PrAction;
 
     const MINUTE: Duration = Duration::from_secs(60);
 
@@ -1621,6 +1642,23 @@ mod tests {
         refetches.finish("pr", closed);
         let updated = Awaited::after(&comment, "3".into());
         assert_eq!(refetches.start("pr", updated.clone()).1, updated);
+    }
+
+    #[test]
+    fn a_comment_on_a_new_issue_keeps_waiting_for_it_to_be_listed() {
+        let comment = IssueAction::Comment { body: "Hi".into() };
+        let mut refetches = Refetches::default();
+        refetches.start("issue", Awaited::Present);
+        let updated = Awaited::after(&comment, "2".into());
+        assert_eq!(
+            refetches.start("issue", updated).1,
+            Awaited::PresentSince("2".into())
+        );
+        let close = IssueAction::Close {
+            reason: CloseReason::Completed,
+        };
+        let closed = Awaited::after(&close, "3".into());
+        assert_eq!(refetches.start("issue", closed).1, Awaited::Gone);
     }
 
     #[test]

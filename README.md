@@ -103,25 +103,28 @@ Click **New issue** above the list of issues, or press `n`. Only the repository 
 
 - Repositories where you can't create issues, including archived ones, are not offered.
 - Labels and assignees need the Triage role or higher in the repository. Projects need the `project` scope, as described above.
-- Pressing `Enter` in a list item of the body starts the next item, and in an empty item goes back a level or ends the list. `Tab` and `Shift+Tab` move an item a level deeper or back; outside lists they move between the fields. This also works in PR comments.
+- Pressing `Enter` in a list item of the body starts the next item, and in an empty item goes back a level or ends the list. `Tab` and `Shift+Tab` move an item a level deeper or back; outside lists they move between the fields. This also works in comments.
 - **Preview** above the body shows it as it will look on GitHub. GitHub renders it, so this needs a connection. References like `#123` become links once a repository is chosen.
 - Issue templates are not loaded. To use one, follow the link to GitHub's own form in the dialog.
 - If the connection is lost or GitHub fails while the issue is being created, Skysight can't tell whether it was created. It says so and keeps what you entered; check GitHub before trying again.
 - If the issue was created but could not be added to a project, the dialog shows the issue and the reason. Add it to the project from the list or on GitHub.
 - GitHub's search takes a while to find a new issue, so Skysight looks for it for up to a minute. It appears in the list only if it matches the view and the filters.
 
-## Commenting on, merging, and closing PRs
+## Commenting on, closing, and merging
 
-Select a PR to open its details. From there you can comment on it, merge it, close it, or reopen it. Actions you don't have permission for are not shown.
+Select an issue or a PR to open its details. From there you can comment on it, close it, or reopen it, and merge PRs. Actions you don't have permission for are not shown.
 
-- **Merge** and **Close PR** ask for confirmation. When merging, you can choose among the methods the repository allows. **Reopen** takes effect right away.
+- **Close issue**, **Close PR**, and **Merge** ask for confirmation. **Reopen** takes effect right away.
+- When closing an issue, choose the reason: Completed, Not planned, or Duplicate. For a duplicate, also choose the original issue, open or closed, by searching for whole words of its title or for its number. Only issues in the same repository are offered; use GitHub for one in another repository.
+- When merging, you can choose among the methods the repository allows.
 - When a PR can't be merged (conflicts, a draft, missing reviews, and so on), the button is disabled and the reason is shown. If only checks that aren't required are failing or running, you are warned but can still merge.
 - If commits were pushed after the PR was shown, it is not merged. Skysight tells you about them, and you can merge once you confirm that you reviewed them.
 - Merging with administrator rights against the repository's rules is not offered. PRs that go through a merge queue have to be added to it on GitHub. Whether the branch is deleted afterwards is up to the repository's settings.
 - **Preview** above the comment field shows the comment as it will look on GitHub, as when creating an issue. `⌘+Enter` sends it from there too.
 - A comment you are writing is kept while you look at other items, but not after you quit.
 - If the connection is lost while a comment is being sent, Skysight can't tell whether it was posted. It says so, keeps what you wrote, and doesn't send it again by itself.
-- A merged or closed PR stays open in the details until you select another row. GitHub's search takes a while to catch up, so the list follows within about a minute.
+- If the connection is lost while closing, reopening, or merging, Skysight reads the state again to tell whether it was done.
+- What you merged or closed stays open in the details until you select another row. GitHub's search takes a while to catch up, so the list follows within about a minute.
 
 ## Keyboard shortcuts
 
@@ -131,7 +134,7 @@ Select a PR to open its details. From there you can comment on it, merge it, clo
 | `Enter` / `o`                 | Open the selected row on GitHub                                          |
 | `i` / `p`                     | Switch to Issues / PRs                                                   |
 | `Tab` / `Shift+Tab`           | Move to the tab (account or org) on the right / left                     |
-| `Tab` / `Shift+Tab` (details) | Move between the buttons and the comment field                           |
+| `Tab` / `Shift+Tab` (details) | Move between the buttons and fields                                      |
 | `Enter` (button in details)   | Press the button                                                         |
 | `⌘+Enter` (comment)           | Send the comment                                                         |
 | `Esc` (details)               | Cancel merging or closing, leave the comment field, or close the details |

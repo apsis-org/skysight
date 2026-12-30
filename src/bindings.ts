@@ -28,6 +28,18 @@ export const commands = {
 	 *  change (notified via `section-updated`). Returns the PR's status after the change, and the comment if one was posted.
 	 */
 	runPrAction: (owner: string, id: string, action: PrAction, options?: InvokeOptions) => typedError<PrActionResult_Serialize, AppError>(__TAURI_INVOKE("run_pr_action", { owner, id, action }, options)),
+	/**  Current state of an issue and what you can do with it. `id` is the row's `id` in the list (GraphQL node ID). */
+	getIssueStatus: (id: string, options?: InvokeOptions) => typedError<IssueStatus_Serialize, AppError>(__TAURI_INVOKE("get_issue_status", { id }, options)),
+	/**
+	 *  Comments on, closes or reopens an issue. `owner` is the tab whose issue lists are then refetched until they show the
+	 *  change (notified via `section-updated`). Returns the issue's status after the change, and the comment if one was posted.
+	 */
+	runIssueAction: (owner: string, id: string, action: IssueAction, options?: InvokeOptions) => typedError<IssueActionResult_Serialize, AppError>(__TAURI_INVOKE("run_issue_action", { owner, id, action }, options)),
+	/**
+	 *  Issues of the repository (`owner/name`) that the issue `id` can be closed as a duplicate of, open or closed: those whose
+	 *  titles have the words in `text` or that have it as their number, or the latest updated ones if it is blank.
+	 */
+	findDuplicateCandidates: (id: string, repository: string, text: string, options?: InvokeOptions) => typedError<IssueCandidate[], AppError>(__TAURI_INVOKE("find_duplicate_candidates", { id, repository, text }, options)),
 	/**
 	 *  Sets up a tab that has no views yet: makes its first issue view and PR view from the chosen repositories and filters,
 	 *  saves them to the config file, and starts fetching. Results are notified via `section-updated`.
@@ -111,23 +123,28 @@ export type AppError =
 { kind: "createIssue"; message: string } | 
 /**  Creating an issue was sent, but the reply doesn't tell whether it worked (connection lost, timeout, 5xx, unreadable). */
 { kind: "maybeCreated"; message: string } | 
-/**  GitHub refused a comment, merge, close or reopen of a PR, or could not be reached. Nothing was changed. */
-{ kind: "prAction"; message: string } | 
+/**  GitHub refused a comment, merge, close or reopen of an issue / PR, or could not be reached. Nothing was changed. */
+{ kind: "actionRefused"; message: string } | 
 /**  A comment was sent, but the reply doesn't tell whether it was posted. */
 { kind: "maybeCommented"; message: string } | 
-/**  A merge, close or reopen was sent, but neither the reply nor the PR's state afterwards could be read. */
-{ kind: "prOutcomeUnknown"; message: string } | 
+/**  A merge, close or reopen was sent, but neither the reply nor the state afterwards could be read. */
+{ kind: "outcomeUnknown"; message: string } | 
 /**
- *  A merge, close or reopen was sent without a clear reply, and the PR didn't show the change when read afterwards.
- *  GitHub may still be working on it.
+ *  A merge, close or reopen was sent without a clear reply, and the issue / PR didn't show the change when read
+ *  afterwards. GitHub may still be working on it.
  */
-{ kind: "prUnchanged"; message: string } | 
+{ kind: "unchanged"; message: string } | 
 /**  The token lacks the `project` scope, which changing projects needs (`read:project` is not enough). */
 { kind: "missingProjectScope" } | 
 /**  Tried to open a URL that is not allowed. */
 { kind: "urlNotAllowed"; message: string } | 
 /**  Anything else. */
 { kind: "unexpected"; message: string };
+
+/**  Why an issue is closed. */
+export type CloseReason = { kind: "completed" } | { kind: "notPlanned" } | { kind: "duplicate"; 
+/**  The issue it duplicates (GraphQL node ID). */
+of: string };
 
 /**  A conversation entry: a comment, or a PR review. */
 export type Comment = Comment_Serialize | Comment_Deserialize;
@@ -298,6 +315,67 @@ export type FilterChoices = {
 	/**  Logins and team names. */
 	reviewers: string[],
 	projects: string[],
+};
+
+/**  What to do with an issue. */
+export type IssueAction = 
+/**  `body` is Markdown. */
+{ kind: "comment"; body: string } | { kind: "close"; reason: CloseReason } | { kind: "reopen" };
+
+/**  What GitHub returned for an action that was done. */
+export type IssueActionResult = IssueActionResult_Serialize | IssueActionResult_Deserialize;
+
+/**  What GitHub returned for an action that was done. */
+export type IssueActionResult_Deserialize = {
+	/**  The issue afterwards. `None` if it could not be read. */
+	status?: IssueStatus_Deserialize | null,
+	/**  The comment that was posted. `None` for other actions, or if it could not be read. */
+	comment?: Comment_Deserialize | null,
+};
+
+/**  What GitHub returned for an action that was done. */
+export type IssueActionResult_Serialize = {
+	/**  The issue afterwards. `None` if it could not be read. */
+	status: IssueStatus_Serialize | null,
+	/**  The comment that was posted. `None` for other actions, or if it could not be read. */
+	comment: Comment_Serialize | null,
+};
+
+/**  An issue that another one can be closed as a duplicate of. */
+export type IssueCandidate = {
+	/**  GraphQL node ID. */
+	id: string,
+	number: number,
+	title: string,
+	/**  `OPEN` / `CLOSED`. */
+	state: string,
+};
+
+/**  Current state of an issue and what you can do with it. */
+export type IssueStatus = IssueStatus_Serialize | IssueStatus_Deserialize;
+
+/**  Current state of an issue and what you can do with it. */
+export type IssueStatus_Deserialize = {
+	/**  `OPEN` / `CLOSED`. */
+	state: string,
+	/**  Why it was closed (`COMPLETED` / `NOT_PLANNED` / `DUPLICATE`), or `REOPENED`. `None` if it was never closed. */
+	stateReason?: string | null,
+	updatedAt: string,
+	canComment: boolean,
+	canClose: boolean,
+	canReopen: boolean,
+};
+
+/**  Current state of an issue and what you can do with it. */
+export type IssueStatus_Serialize = {
+	/**  `OPEN` / `CLOSED`. */
+	state: string,
+	/**  Why it was closed (`COMPLETED` / `NOT_PLANNED` / `DUPLICATE`), or `REOPENED`. `None` if it was never closed. */
+	stateReason: string | null,
+	updatedAt: string,
+	canComment: boolean,
+	canClose: boolean,
+	canReopen: boolean,
 };
 
 /**  One list row (issue or PR). */

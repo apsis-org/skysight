@@ -37,7 +37,7 @@ const GROUPS: readonly { title: string; items: readonly { keys: string[]; label:
       { keys: ["Tab", "⇧ Tab"], label: "Next / previous button or field" },
       { keys: ["Enter"], label: "Press the button, or open in GitHub" },
       { keys: ["⌘ Enter"], label: "Send the comment" },
-      { keys: ["Esc"], label: "Cancel merging, leave the comment, or close" },
+      { keys: ["Esc"], label: "Cancel merging / closing, leave a field, or close" },
     ],
   },
   {

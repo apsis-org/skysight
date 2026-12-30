@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LinkedItem } from "../bindings";
-import { linkedRef, linkedTitle, linkedTone, stateLabel } from "./linked";
+import { detailState, linkedRef, linkedTitle, linkedTone, stateLabel } from "./linked";
 
 const linked = (overrides: Partial<LinkedItem> = {}): LinkedItem => ({
   number: 12,
@@ -51,5 +51,31 @@ describe("linkedTitle", () => {
   it("joins the reference, title, and state", () => {
     expect(linkedTitle(linked({ state: "MERGED" }), "o/r")).toBe("#12 Fix login (Merged)");
     expect(linkedTitle(linked({ isDraft: true }), "o/x")).toBe("o/r#12 Fix login (Draft)");
+  });
+});
+
+describe("detailState", () => {
+  const closed = { state: "CLOSED", isDraft: false };
+
+  it("gives the reason, in gray, for issues closed without being done", () => {
+    expect(detailState(closed, false, "NOT_PLANNED")).toEqual({
+      tone: "not-planned",
+      label: "Closed as not planned",
+    });
+    expect(detailState(closed, false, "DUPLICATE")).toEqual({
+      tone: "not-planned",
+      label: "Closed as duplicate",
+    });
+  });
+
+  it("looks as in the list otherwise", () => {
+    for (const reason of ["COMPLETED", null]) {
+      expect(detailState(closed, false, reason)).toEqual({ tone: "merged", label: "Closed" });
+    }
+    expect(detailState({ state: "OPEN", isDraft: false }, false, "REOPENED")).toEqual({
+      tone: "open",
+      label: "Open",
+    });
+    expect(detailState(closed, true, null)).toEqual({ tone: "closed", label: "Closed" });
   });
 });

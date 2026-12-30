@@ -1420,7 +1420,7 @@ pub struct PrStatus {
 }
 
 /// Fields of a `PullRequest` that `PrStatusNode` reads.
-pub const PR_STATUS_FIELDS: &str = r"
+const PR_STATUS_FIELDS: &str = r"
 state isDraft locked updatedAt headRefOid reviewDecision
 mergeable mergeStateStatus isMergeQueueEnabled isInMergeQueue
 viewerCanClose viewerCanReopen
@@ -1450,11 +1450,34 @@ pub struct PrStatusNode {
     repository: MergeSettings,
 }
 
+/// What you may do in the repository of an issue or a PR.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RepoAccess {
+    is_archived: bool,
+    viewer_permission: Option<String>,
+}
+
+impl RepoAccess {
+    fn can_write(&self) -> bool {
+        !self.is_archived
+            && matches!(
+                self.viewer_permission.as_deref(),
+                Some("ADMIN" | "MAINTAIN" | "WRITE")
+            )
+    }
+
+    /// `locked` is whether the conversation is.
+    fn can_comment(&self, locked: bool) -> bool {
+        !self.is_archived && (!locked || self.can_write())
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct MergeSettings {
-    is_archived: bool,
-    viewer_permission: Option<String>,
+    #[serde(flatten)]
+    access: RepoAccess,
     merge_commit_allowed: bool,
     squash_merge_allowed: bool,
     rebase_merge_allowed: bool,
@@ -1484,16 +1507,11 @@ impl From<PrStatusNode> for PrStatus {
     fn from(node: PrStatusNode) -> Self {
         let mergeability = node.mergeability();
         let repository = node.repository;
-        let writable = !repository.is_archived;
-        let can_write = writable
-            && matches!(
-                repository.viewer_permission.as_deref(),
-                Some("ADMIN" | "MAINTAIN" | "WRITE")
-            );
+        let writable = !repository.access.is_archived;
         let is_open = node.state == "OPEN";
         PrStatus {
-            can_comment: writable && (!node.locked || can_write),
-            can_merge: can_write && is_open,
+            can_comment: repository.access.can_comment(node.locked),
+            can_merge: repository.access.can_write() && is_open,
             // GitHub also returns `true` for PRs that are already closed or merged.
             can_close: writable && is_open && node.viewer_can_close,
             can_reopen: writable && node.state == "CLOSED" && node.viewer_can_reopen,
@@ -1517,29 +1535,265 @@ impl From<PrStatusNode> for PrStatus {
     }
 }
 
-/// Request that reads the status of a PR by ID (GraphQL node ID).
-pub fn pr_status_request(id: &str) -> serde_json::Value {
+/// Current state of an issue or a PR and what you can do with it, read by ID.
+pub trait ItemStatus: Sized {
+    const KIND: ItemKind;
+    /// What to call it in a message.
+    const NOUN: &'static str;
+    /// GraphQL type.
+    const TYPE: &'static str;
+    /// Fields of the GraphQL type that `Node` reads.
+    const FIELDS: &'static str;
+    type Node: serde::de::DeserializeOwned + Into<Self>;
+
+    /// `OPEN` / `CLOSED` / `MERGED` (`MERGED` is PR only).
+    fn state(&self) -> &str;
+}
+
+impl ItemStatus for PrStatus {
+    const KIND: ItemKind = ItemKind::Prs;
+    const NOUN: &'static str = "PR";
+    const TYPE: &'static str = "PullRequest";
+    const FIELDS: &'static str = PR_STATUS_FIELDS;
+    type Node = PrStatusNode;
+
+    fn state(&self) -> &str {
+        &self.state
+    }
+}
+
+/// Request that reads the status of an issue or a PR by ID (GraphQL node ID).
+pub fn status_request<S: ItemStatus>(id: &str) -> serde_json::Value {
+    let (item_type, fields) = (S::TYPE, S::FIELDS);
     serde_json::json!({
-        "query": format!("query ($id: ID!) {{ node(id: $id) {{ ... on PullRequest {{ {PR_STATUS_FIELDS} }} }} }}"),
+        "query": format!("query ($id: ID!) {{ node(id: $id) {{ ... on {item_type} {{ {fields} }} }} }}"),
         "variables": { "id": id },
     })
 }
 
-pub fn parse_pr_status(body: &str) -> Result<PrStatus, AppError> {
+pub fn parse_status<S: ItemStatus>(body: &str) -> Result<S, AppError> {
     #[derive(Deserialize)]
-    struct Data {
-        node: Option<PrStatusNode>,
+    struct Data<N> {
+        node: Option<N>,
     }
-    GenericResponse::<Data>::parse(body)?.into_data(|data| data.node.map(PrStatus::from))
+    GenericResponse::<Data<S::Node>>::parse(body)?.into_data(|data| data.node.map(Into::into))
 }
 
-/// Fetches the status of one PR.
-pub async fn pr_status(
+/// Fetches the status of one issue or PR.
+pub async fn status<S: ItemStatus>(
     client: &reqwest::Client,
     token: &str,
     id: &str,
-) -> Result<PrStatus, AppError> {
-    parse_pr_status(&post(client, token, &pr_status_request(id)).await?)
+) -> Result<S, AppError> {
+    parse_status(&post(client, token, &status_request::<S>(id)).await?)
+}
+
+// ---- What can be done with an issue (detail panel) ----
+
+/// Current state of an issue and what you can do with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueStatus {
+    /// `OPEN` / `CLOSED`.
+    pub state: String,
+    /// Why it was closed (`COMPLETED` / `NOT_PLANNED` / `DUPLICATE`), or `REOPENED`. `None` if it was never closed.
+    pub state_reason: Option<String>,
+    pub updated_at: String,
+    pub can_comment: bool,
+    pub can_close: bool,
+    pub can_reopen: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueStatusNode {
+    state: String,
+    state_reason: Option<String>,
+    locked: bool,
+    updated_at: String,
+    viewer_can_close: bool,
+    viewer_can_reopen: bool,
+    repository: RepoAccess,
+}
+
+impl From<IssueStatusNode> for IssueStatus {
+    fn from(node: IssueStatusNode) -> Self {
+        let writable = !node.repository.is_archived;
+        IssueStatus {
+            can_comment: node.repository.can_comment(node.locked),
+            // GitHub returns `true` whether the issue is open or closed.
+            can_close: writable && node.state == "OPEN" && node.viewer_can_close,
+            can_reopen: writable && node.state == "CLOSED" && node.viewer_can_reopen,
+            state: node.state,
+            state_reason: node.state_reason,
+            updated_at: node.updated_at,
+        }
+    }
+}
+
+impl ItemStatus for IssueStatus {
+    const KIND: ItemKind = ItemKind::Issues;
+    const NOUN: &'static str = "issue";
+    const TYPE: &'static str = "Issue";
+    const FIELDS: &'static str = r"
+state stateReason locked updatedAt viewerCanClose viewerCanReopen
+repository { isArchived viewerPermission }
+";
+    type Node = IssueStatusNode;
+
+    fn state(&self) -> &str {
+        &self.state
+    }
+}
+
+// ---- Issues that another one can be a duplicate of ----
+
+/// Number of issues offered at a time.
+const CANDIDATES: usize = 20;
+
+/// Issues found by title and, if a number was typed, the one with that number.
+const CANDIDATES_QUERY: &str = r"
+query ($q: String!, $first: Int!, $owner: String!, $name: String!, $number: Int!, $byNumber: Boolean!) {
+  search(query: $q, type: ISSUE, first: $first) { nodes { ... on Issue { id number title state } } }
+  repository(owner: $owner, name: $name) @include(if: $byNumber) {
+    issue(number: $number) { id number title state }
+  }
+}
+";
+
+/// An issue that another one can be closed as a duplicate of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueCandidate {
+    /// GraphQL node ID.
+    pub id: String,
+    pub number: u32,
+    pub title: String,
+    /// `OPEN` / `CLOSED`.
+    pub state: String,
+}
+
+/// The issue number that was typed (`12` or `#12`).
+fn typed_number(text: &str) -> Option<u32> {
+    let text = text.trim();
+    let digits = text.strip_prefix('#').unwrap_or(text);
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // GraphQL's `Int` is signed.
+    digits
+        .parse()
+        .ok()
+        .filter(|n| (1..=i32::MAX as u32).contains(n))
+}
+
+/// Search for issues of the repository whose titles have all the typed words, or its latest updated ones if there are none.
+/// Each word is quoted, so that `repo:` and the like are looked for in the titles rather than changing the search.
+fn candidates_query(repository: &str, text: &str) -> String {
+    let words: Vec<String> = text
+        // These would end the quotes.
+        .replace(['"', '\\'], " ")
+        .split_whitespace()
+        .map(|word| format!("\"{word}\""))
+        .collect();
+    let scope = format!("repo:{repository} is:issue");
+    if words.is_empty() {
+        format!("{scope} sort:updated-desc")
+    } else {
+        format!("{scope} in:title {}", words.join(" "))
+    }
+}
+
+fn candidates_request(repository: &str, text: &str) -> serde_json::Value {
+    let (owner, name) = repository.split_once('/').unwrap_or((repository, ""));
+    let number = typed_number(text);
+    serde_json::json!({
+        "query": CANDIDATES_QUERY,
+        "variables": {
+            "q": candidates_query(repository, text),
+            // One more, as the issue being closed is left out.
+            "first": CANDIDATES + 1,
+            "owner": owner,
+            "name": name,
+            "number": number.unwrap_or(0),
+            "byNumber": number.is_some(),
+        },
+    })
+}
+
+/// Reads the issues found, the one with the typed number first. `exclude` is the ID of the issue being closed.
+fn parse_candidates(body: &str, exclude: &str) -> Result<Vec<IssueCandidate>, AppError> {
+    #[derive(Deserialize)]
+    struct ByNumber {
+        issue: Option<IssueCandidate>,
+    }
+    #[derive(Deserialize)]
+    struct Data {
+        search: Option<Connection<IssueCandidate>>,
+        repository: Option<ByNumber>,
+    }
+    #[derive(Deserialize)]
+    struct Error {
+        #[serde(rename = "type")]
+        kind: Option<String>,
+        message: String,
+        #[serde(default)]
+        path: Vec<serde_json::Value>,
+    }
+    #[derive(Deserialize)]
+    struct Response {
+        data: Option<Data>,
+        #[serde(default)]
+        errors: Vec<Error>,
+    }
+    let response: Response = serde_json::from_str(body)
+        .map_err(|e| AppError::Unexpected(format!("Cannot read the response: {e}")))?;
+    // No issue has the number, or it is a PR's.
+    let no_such_number = |error: &Error| {
+        error.kind.as_deref() == Some("NOT_FOUND")
+            && error.path.iter().eq(["repository", "issue"].iter())
+    };
+    if let Some(error) = response.errors.into_iter().find(|e| !no_such_number(e)) {
+        return Err(AppError::Query(error.message));
+    }
+    let Some((search, repository)) = response
+        .data
+        .and_then(|data| Some((data.search?, data.repository)))
+    else {
+        return Err(AppError::Unexpected("The response has no result".into()));
+    };
+    let mut found: Vec<IssueCandidate> = Vec::new();
+    for issue in repository
+        .and_then(|r| r.issue)
+        .into_iter()
+        .chain(nodes(Some(search)))
+    {
+        if issue.id != exclude && found.iter().all(|f| f.id != issue.id) {
+            found.push(issue);
+        }
+    }
+    found.truncate(CANDIDATES);
+    Ok(found)
+}
+
+fn read_candidates(
+    reply: Result<Reply, SendError>,
+    exclude: &str,
+) -> Result<Vec<IssueCandidate>, AppError> {
+    parse_candidates(&reply?.body, exclude)
+}
+
+/// Finds issues of the repository (`owner/name`), open or closed, by words in the title or by number.
+/// The latest updated ones if `text` is blank.
+pub async fn duplicate_candidates(
+    client: &reqwest::Client,
+    token: &str,
+    repository: &str,
+    text: &str,
+    exclude: &str,
+) -> Result<Vec<IssueCandidate>, AppError> {
+    let request = candidates_request(repository, text);
+    read_candidates(try_send(client, token, &request).await, exclude)
 }
 
 #[cfg(test)]
@@ -1588,8 +1842,177 @@ pub mod tests {
         serde_json::json!({ "data": { "node": pr_node(changes) } }).to_string()
     }
 
+    /// An open issue as GitHub returns it, except for `changes`.
+    pub fn issue_node(changes: serde_json::Value) -> serde_json::Value {
+        let mut node = serde_json::json!({
+            "state": "OPEN",
+            "stateReason": null,
+            "locked": false,
+            "updatedAt": "2026-12-01T00:00:00Z",
+            "viewerCanClose": true,
+            "viewerCanReopen": true,
+            "repository": { "isArchived": false, "viewerPermission": "WRITE" },
+        });
+        for (key, value) in changes.as_object().unwrap() {
+            node[key] = value.clone();
+        }
+        node
+    }
+
+    #[test]
+    fn offers_only_what_is_permitted_on_an_issue() {
+        // Whether you can comment, close, and reopen.
+        let offered = |changes: serde_json::Value| {
+            let body = serde_json::json!({ "data": { "node": issue_node(changes) } }).to_string();
+            let status: IssueStatus = parse_status(&body).unwrap();
+            (status.can_comment, status.can_close, status.can_reopen)
+        };
+        use serde_json::json;
+        let access = |permission: &str, archived: bool| json!({ "isArchived": archived, "viewerPermission": permission });
+        assert_eq!(offered(json!({})), (true, true, false));
+        assert_eq!(offered(json!({ "state": "CLOSED" })), (true, false, true));
+        let others = json!({
+            "viewerCanClose": false, "viewerCanReopen": false, "repository": access("READ", false),
+        });
+        assert_eq!(offered(others), (true, false, false));
+        let locked =
+            |permission| json!({ "locked": true, "repository": access(permission, false) });
+        assert!(!offered(locked("TRIAGE")).0);
+        assert!(offered(locked("WRITE")).0);
+        for state in ["OPEN", "CLOSED"] {
+            let archived = json!({ "state": state, "repository": access("ADMIN", true) });
+            assert_eq!(offered(archived), (false, false, false));
+        }
+    }
+
+    #[test]
+    fn reads_why_an_issue_was_closed() {
+        let node = issue_node(serde_json::json!({ "state": "CLOSED", "stateReason": "DUPLICATE" }));
+        let body = serde_json::json!({ "data": { "node": node } }).to_string();
+        let status: IssueStatus = parse_status(&body).unwrap();
+        assert_eq!(status.state_reason.as_deref(), Some("DUPLICATE"));
+    }
+
+    #[test]
+    fn typed_words_do_not_act_as_search_qualifiers() {
+        let query = |text| candidates_query("o/r", text);
+        assert_eq!(
+            query("fix repo:x/y -login"),
+            r#"repo:o/r is:issue in:title "fix" "repo:x/y" "-login""#
+        );
+        // Quotes can't be closed from inside.
+        assert_eq!(
+            query(r#"a" repo:x/y "b \" is:pr"#),
+            r#"repo:o/r is:issue in:title "a" "repo:x/y" "b" "is:pr""#
+        );
+        for blank in ["", " \u{3000}", "\""] {
+            assert_eq!(query(blank), "repo:o/r is:issue sort:updated-desc");
+        }
+    }
+
+    #[test]
+    fn looks_up_a_typed_number_too() {
+        let variables = |text| candidates_request("o/r", text)["variables"].clone();
+        for text in ["12", " #12 "] {
+            let variables = variables(text);
+            assert_eq!(variables["byNumber"], true);
+            assert_eq!(variables["number"], 12);
+            assert_eq!(
+                (&variables["owner"], &variables["name"]),
+                (&"o".into(), &"r".into())
+            );
+            assert!(variables["q"].as_str().unwrap().contains("12"));
+        }
+        for text in ["", "#", "0", "v12", "+12", "12 13", "99999999999"] {
+            assert_eq!(variables(text)["byNumber"], false, "{text}");
+        }
+    }
+
+    fn candidate(number: u32) -> serde_json::Value {
+        serde_json::json!({
+            "id": format!("I{number}"), "number": number, "title": "T", "state": "CLOSED",
+        })
+    }
+
+    fn candidate_numbers(body: serde_json::Value) -> Result<Vec<u32>, AppError> {
+        parse_candidates(&body.to_string(), "I1")
+            .map(|found| found.iter().map(|issue| issue.number).collect())
+    }
+
+    #[test]
+    fn offers_the_typed_number_first_and_never_the_issue_itself() {
+        let found = |by_number: u32, search: &[u32]| {
+            let search: Vec<_> = search.iter().map(|n| candidate(*n)).collect();
+            candidate_numbers(serde_json::json!({ "data": {
+                "search": { "nodes": search },
+                "repository": { "issue": candidate(by_number) },
+            } }))
+        };
+        assert_eq!(found(3, &[2, 1, 3]), Ok(vec![3, 2]));
+        assert_eq!(found(1, &[1]), Ok(vec![]));
+        let many: Vec<u32> = (1..=21).collect();
+        assert_eq!(found(1, &many).unwrap().len(), CANDIDATES);
+    }
+
+    #[test]
+    fn a_number_that_is_not_an_issue_is_no_match() {
+        // The same reply for a PR's number.
+        let missing = serde_json::json!({
+            "data": { "search": { "nodes": [candidate(2)] }, "repository": { "issue": null } },
+            "errors": [{
+                "type": "NOT_FOUND", "path": ["repository", "issue"],
+                "message": "Could not resolve to an Issue with the number of 45.",
+            }],
+        });
+        assert_eq!(candidate_numbers(missing), Ok(vec![2]));
+        let none = serde_json::json!({ "data": { "search": { "nodes": [] } } });
+        assert_eq!(candidate_numbers(none), Ok(vec![]));
+    }
+
+    #[test]
+    fn a_failed_search_for_duplicates_is_an_error() {
+        let failed = |error: serde_json::Value| {
+            candidate_numbers(serde_json::json!({
+                "data": { "search": { "nodes": [] }, "repository": null }, "errors": [error],
+            }))
+        };
+        for error in [
+            serde_json::json!({ "message": "Something went wrong", "path": ["search"] }),
+            serde_json::json!({
+                "message": "No access", "type": "FORBIDDEN", "path": ["repository", "issue"],
+            }),
+            serde_json::json!({
+                "message": "No repository", "type": "NOT_FOUND", "path": ["repository"],
+            }),
+        ] {
+            assert_eq!(
+                failed(error.clone()),
+                Err(AppError::Query(error["message"].as_str().unwrap().into()))
+            );
+        }
+        let empty = candidate_numbers(serde_json::json!({ "data": null }));
+        assert!(matches!(empty, Err(AppError::Unexpected(_))), "{empty:?}");
+        assert!(parse_candidates("<html>", "I1").is_err());
+    }
+
+    #[test]
+    fn failing_to_reach_github_is_not_an_empty_result() {
+        let read = |error| read_candidates(Err(error), "I1");
+        for error in [
+            SendError::NotSent("x".into()),
+            SendError::Interrupted("x".into()),
+        ] {
+            assert_eq!(read(error), Err(AppError::Network("x".into())));
+        }
+        // Has the token replaced.
+        let unauthorized = read(SendError::Unauthorized);
+        assert!(matches!(unauthorized, Err(AppError::NotLoggedIn(_))));
+        let limited = SendError::Status(reqwest::StatusCode::FORBIDDEN, "limit".into());
+        assert!(read(limited).is_err());
+    }
+
     fn status(changes: serde_json::Value) -> PrStatus {
-        parse_pr_status(&pr_status_body(changes)).unwrap()
+        parse_status(&pr_status_body(changes)).unwrap()
     }
 
     #[test]
@@ -1618,7 +2041,7 @@ pub mod tests {
         );
         let missing = r#"{"data":{"node":null},"errors":[{"message":"Could not resolve"}]}"#;
         assert!(
-            matches!(parse_pr_status(missing), Err(AppError::Query(m)) if m == "Could not resolve")
+            matches!(parse_status::<PrStatus>(missing), Err(AppError::Query(m)) if m == "Could not resolve")
         );
     }
 

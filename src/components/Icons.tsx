@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { StateTone } from "../lib/linked";
 
 /** Icons for toolbar buttons. Drawn in the text color (`currentColor`). */
 function Icon({
@@ -146,21 +147,17 @@ export function CloseIcon() {
 
 /**
  * Issue / PR state (state pill in the detail panel). Shapes follow GitHub's icons:
- * issues are circles (dot when open, check when closed); PRs are branch lines (dashed for draft, merging for merged, × when closed).
+ * issues are circles (dot when open, check when closed, slash when closed without being done); PRs are branch lines (dashed for draft, merging for merged, × when closed).
  */
-export function StateIcon({
-  isPullRequest,
-  tone,
-}: {
-  isPullRequest: boolean;
-  tone: "open" | "draft" | "merged" | "closed";
-}) {
+export function StateIcon({ isPullRequest, tone }: { isPullRequest: boolean; tone: StateTone }) {
   if (!isPullRequest) {
     return (
       <Icon size={14}>
         <circle cx="8" cy="8" r="5.75" />
         {tone === "open" ? (
           <circle cx="8" cy="8" r="1.25" fill="currentColor" />
+        ) : tone === "not-planned" ? (
+          <path d="M5.75 10.25l4.5-4.5" />
         ) : (
           <path d="M5.75 8.25 7.25 9.75l3-3.25" />
         )}

@@ -11,7 +11,7 @@ describe("errorMessage", () => {
   });
 
   it("tells a refused comment from one that may have been posted", () => {
-    const refused = errorMessage({ kind: "prAction", message: "Conversation is locked" });
+    const refused = errorMessage({ kind: "actionRefused", message: "Conversation is locked" });
     const unknown = errorMessage({ kind: "maybeCommented", message: "timed out" });
     expect(refused).toContain("Conversation is locked");
     expect(unknown).toContain("may have been posted");
@@ -19,12 +19,18 @@ describe("errorMessage", () => {
   });
 });
 
-describe("errorMessage for a PR that doesn't show a change", () => {
+describe("errorMessage for a change that doesn't show", () => {
   it("doesn't call it refused", () => {
-    const message = errorMessage({ kind: "prUnchanged", message: "The PR is still open." });
+    const message = errorMessage({ kind: "unchanged", message: "The PR is still open." });
     expect(message).toContain("may still go through");
     expect(message).toContain("The PR is still open.");
     expect(message).not.toContain("didn't accept");
+  });
+
+  it("doesn't mention PRs by itself, since it may be about an issue", () => {
+    for (const kind of ["actionRefused", "outcomeUnknown", "unchanged"] as const) {
+      expect(errorMessage({ kind, message: "timed out" })).not.toMatch(/\bPR\b/);
+    }
   });
 });
 

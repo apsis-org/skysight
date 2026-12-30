@@ -3217,7 +3217,8 @@ kbd {
 }
 
 /*
- * State pill. Maps GitHub's color coding (Open is green, merged/completed is purple, closed PR is red, draft is gray)
+ * State pill. Maps GitHub's color coding (Open is green, merged/completed is purple, closed PR is red,
+ * draft and closed without being done are gray)
  * onto the state colors. Surface is the state color at 12%, border and text in the state color (one step stronger than the list's state badges).
  */
 .detail-state {
@@ -3246,7 +3247,8 @@ kbd {
   --state: var(--merged);
 }
 
-.detail-state.state-draft {
+.detail-state.state-draft,
+.detail-state.state-not-planned {
   --state: var(--muted);
 }
 
@@ -3381,7 +3383,7 @@ kbd {
   text-transform: none;
 }
 
-/* What can be done with a PR: buttons, and below them why it can't be merged or what to know before merging. */
+/* What can be done with an issue or a PR: buttons, and below them why it can't be merged or what to know before merging. */
 .pr-actions {
   display: flex;
   flex-direction: column;
@@ -3457,6 +3459,44 @@ kbd {
 .pr-actions-method option {
   background: var(--raised);
   color: var(--fg);
+}
+
+/* The issue that the one being closed duplicates. On a line of its own, so that its title can be read. */
+.issue-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-basis: 100%;
+  min-width: 0;
+}
+
+.issue-field .filter-field-control {
+  flex: 1;
+}
+
+.issue-field .choice-field-button {
+  flex-wrap: nowrap;
+}
+
+.issue-field .choice-field-button .column-filter-name,
+.issue-option .column-filter-name {
+  white-space: nowrap;
+}
+
+.issue-option-state {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--approved);
+}
+
+.issue-option-state.state-merged {
+  color: var(--merged);
+}
+
+.issue-option-number {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .pr-actions-note {
