@@ -112,7 +112,7 @@ Click **New issue** above the list of issues, or press `n`. Only the repository 
 
 Select a PR to open its details. From there you can comment on it, merge it, close it, or reopen it. Actions you don't have permission for are not shown.
 
-- **Merge** asks for confirmation and lets you choose among the methods the repository allows. **Close** and **Reopen** take effect right away.
+- **Merge** and **Close PR** ask for confirmation. When merging, you can choose among the methods the repository allows. **Reopen** takes effect right away.
 - When a PR can't be merged (conflicts, a draft, missing reviews, and so on), the button is disabled and the reason is shown. If only checks that aren't required are failing or running, you are warned but can still merge.
 - If commits were pushed after the PR was shown, it is not merged. Skysight tells you about them, and you can merge once you confirm that you reviewed them.
 - Merging with administrator rights against the repository's rules is not offered. PRs that go through a merge queue have to be added to it on GitHub. Whether the branch is deleted afterwards is up to the repository's settings.
@@ -131,7 +131,7 @@ Select a PR to open its details. From there you can comment on it, merge it, clo
 | `Tab` / `Shift+Tab` (details) | Move between the buttons and the comment field                           |
 | `Enter` (button in details)   | Press the button                                                         |
 | `⌘+Enter` (comment)           | Send the comment                                                         |
-| `Esc` (details)               | Cancel merging, leave the comment field, or close the details            |
+| `Esc` (details)               | Cancel merging or closing, leave the comment field, or close the details |
 | `←` (list row)                | Move to the sidebar                                                      |
 | `→` (sidebar)                 | Return to the list                                                       |
 | `↑` / `↓` (sidebar)           | Move between repositories to filter. `↑` at the top moves to the tab bar |

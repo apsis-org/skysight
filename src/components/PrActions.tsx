@@ -9,10 +9,12 @@ import {
   mergeBlocker,
   mergeWarning,
 } from "../lib/prActions";
+import { StateIcon } from "./Icons";
 
 /**
  * Buttons that merge, close or reopen the PR in the detail panel. Those you have no permission for are left out.
- * Merging can't be undone, so it asks first. Remounted for each PR (`key`).
+ * Merging and closing ask first: merging can't be undone, and closing is seen by everyone on the PR.
+ * Remounted for each PR (`key`).
  */
 export function PrActions({
   status,
@@ -40,23 +42,25 @@ export function PrActions({
   onRecheck: () => void;
   onOpenInGitHub: () => void;
 }) {
-  /** Asking whether to merge. */
-  const [asked, setAsked] = useState(false);
+  /** What is being asked about. */
+  const [asked, setAsked] = useState<"merge" | "close" | null>(null);
   /** The latest commit when the PR was shown, or that the user has confirmed since. Only this one is merged. */
   const [seenHeadOid, setSeenHeadOid] = useState<string | null>(null);
   /** The method chosen here. `null` until one is. */
   const [chosen, setChosen] = useState<MergeMethod | null>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const mergeRef = useRef<HTMLButtonElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
 
   const mergeable = status !== null && status.canMerge && status.mergeability === "ready";
   // Updated during render rather than in an effect (React's recommendation).
   if (status && seenHeadOid === null) setSeenHeadOid(status.headOid);
   const hasNewCommits = status !== null && seenHeadOid !== null && status.headOid !== seenHeadOid;
   const canAsk = mergeable && !hasNewCommits;
-  // Ask again rather than bringing the question (and the focus) back once the PR can be merged again.
-  if (asked && !canAsk) setAsked(false);
-  const confirming = asked && canAsk;
+  const stillPossible = asked === "merge" ? canAsk : status !== null && status.canClose;
+  // Ask again rather than bringing the question (and the focus) back once it is possible again.
+  if (asked && !stillPossible) setAsked(null);
+  const confirming = stillPossible ? asked : null;
   const busy = sending !== null;
 
   useEffect(() => {
@@ -66,7 +70,9 @@ export function PrActions({
   // The focused button may have been removed or disabled. Keep the focus in the panel, so its keys still work.
   const previous = useRef({ confirming, busy });
   useEffect(() => {
-    const ended = (previous.current.confirming && !confirming) || (previous.current.busy && !busy);
+    const ended =
+      (previous.current.confirming !== null && confirming === null) ||
+      (previous.current.busy && !busy);
     previous.current = { confirming, busy };
     if (ended && document.activeElement === document.body) focusDetail();
   }, [confirming, busy]);
@@ -74,10 +80,11 @@ export function PrActions({
   /** Once it is shown (and enabled) again. */
   const focusMerge = () => setTimeout(() => mergeRef.current?.focus());
   const cancel = useLatest(() => {
-    setAsked(false);
-    focusMerge();
+    const button = asked === "close" ? closeRef : mergeRef;
+    setAsked(null);
+    setTimeout(() => button.current?.focus());
   });
-  const cancelable = confirming && !busy;
+  const cancelable = confirming !== null && !busy;
   // Listen on the document, so it works wherever the focus is, and comes before the window-wide Esc (close the panel).
   useEffect(() => {
     if (!cancelable) return;
@@ -107,10 +114,23 @@ export function PrActions({
     chosen && status.mergeMethods.includes(chosen) ? chosen : initialMergeMethod(status);
   const blocker = canMerge ? mergeBlocker(status, checking) : null;
   const warning = mergeable ? mergeWarning(status) : null;
+  const cancelButton = (
+    <button
+      ref={cancelRef}
+      type="button"
+      className="picker-button"
+      aria-disabled={busy}
+      onClick={() => {
+        if (!busy) cancel.current();
+      }}
+    >
+      Cancel
+    </button>
+  );
 
   return (
     <section className="pr-actions" aria-label="Actions">
-      {confirming ? (
+      {confirming === "merge" ? (
         <div className="pr-actions-row" role="group" aria-label="Confirm the merge">
           <span className="pr-actions-question">
             Merge into {baseRef ? <code className="detail-ref-name">{baseRef}</code> : "the base"}?
@@ -131,25 +151,16 @@ export function PrActions({
             </select>
           )}
           <span className="pr-actions-row">
-            <button
-              ref={cancelRef}
-              type="button"
-              className="picker-button"
-              aria-disabled={busy}
-              onClick={() => {
-                if (!busy) cancel.current();
-              }}
-            >
-              Cancel
-            </button>
+            {cancelButton}
             <button
               type="button"
-              className="picker-button primary"
+              className="picker-button merge"
               aria-disabled={busy}
-              onClick={() => {
-                if (busy || seenHeadOid === null) return;
+              onClick={(event) => {
+                // The second click of a double click on the button that asked doesn't confirm.
+                if (busy || seenHeadOid === null || event.detail > 1) return;
                 void onRun({ kind: "merge", method, headOid: seenHeadOid }).then(() =>
-                  setAsked(false),
+                  setAsked(null),
                 );
               }}
             >
@@ -161,6 +172,24 @@ export function PrActions({
             </button>
           </span>
         </div>
+      ) : confirming === "close" ? (
+        <div className="pr-actions-row" role="group" aria-label="Confirm closing">
+          <span className="pr-actions-question">Close this PR without merging?</span>
+          <span className="pr-actions-row">
+            {cancelButton}
+            <button
+              type="button"
+              className="picker-button danger"
+              aria-disabled={busy}
+              onClick={(event) => {
+                if (busy || event.detail > 1) return;
+                void onRun({ kind: "close" }).then(() => setAsked(null));
+              }}
+            >
+              {sending === "close" ? "Closing…" : "Close PR"}
+            </button>
+          </span>
+        </div>
       ) : (
         (canMerge || canClose || canReopen) && (
           <div className="pr-actions-row">
@@ -168,40 +197,48 @@ export function PrActions({
               <button
                 ref={mergeRef}
                 type="button"
-                className="picker-button primary"
+                className="picker-button merge"
                 disabled={!canAsk}
                 aria-disabled={busy}
                 aria-describedby={!canAsk ? "pr-merge-blocker" : undefined}
                 onClick={() => {
-                  if (!busy) setAsked(true);
+                  if (!busy) setAsked("merge");
                 }}
               >
-                Merge
+                <StateIcon isPullRequest tone="merged" />
+                Merge…
               </button>
             )}
-            {(canClose || canReopen) && (
+            {canReopen && (
               <button
                 type="button"
                 className="picker-button"
                 aria-disabled={busy}
                 onClick={() => {
-                  if (!busy) void onRun({ kind: canClose ? "close" : "reopen" });
+                  if (!busy) void onRun({ kind: "reopen" });
                 }}
               >
-                {canClose
-                  ? sending === "close"
-                    ? "Closing…"
-                    : "Close"
-                  : sending === "reopen"
-                    ? "Reopening…"
-                    : "Reopen"}
+                {sending === "reopen" ? "Reopening…" : "Reopen"}
+              </button>
+            )}
+            {canClose && (
+              <button
+                ref={closeRef}
+                type="button"
+                className="picker-button pr-actions-close"
+                aria-disabled={busy}
+                onClick={() => {
+                  if (!busy) setAsked("close");
+                }}
+              >
+                Close PR…
               </button>
             )}
           </div>
         )
       )}
 
-      {blocker && (
+      {blocker && confirming !== "close" && (
         <p className="pr-actions-note" id="pr-merge-blocker">
           {blocker}
           {(mergeability === "unknown" || mergeability === "blocked") && !checking && (
@@ -222,7 +259,7 @@ export function PrActions({
           )}
         </p>
       )}
-      {mergeable && hasNewCommits && (
+      {mergeable && hasNewCommits && confirming !== "close" && (
         <p className="pr-actions-note warning" id="pr-merge-blocker" role="status">
           New commits were pushed after this PR was shown. Review them before merging.{" "}
           <button
@@ -237,7 +274,7 @@ export function PrActions({
           </button>
         </p>
       )}
-      {warning && <p className="pr-actions-note warning">{warning}</p>}
+      {warning && confirming !== "close" && <p className="pr-actions-note warning">{warning}</p>}
       {failure}
       {error && (
         <p className="detail-error" role="alert">
