@@ -6,7 +6,7 @@ use specta::Type;
 use crate::auth;
 use crate::edit::{self, EditField, EditValue};
 use crate::error::AppError;
-use crate::github::{GraphQlError, Reply, SendError};
+use crate::github::{self, CREATED_ROW_FIELDS, GraphQlError, Item, Reply, SendError};
 
 /// What was entered for a new issue.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
@@ -32,17 +32,26 @@ pub struct CreatedIssue {
     pub project_error: Option<AppError>,
 }
 
-const CREATE_MUTATION: &str = r"
-mutation ($input: CreateIssueInput!) {
-  createIssue(input: $input) { issue { id number url } }
+/// What creating an issue led to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Creation {
+    /// GraphQL node ID of the issue.
+    pub id: String,
+    pub issue: CreatedIssue,
+    /// Its row in the list, to show until GitHub's search finds it. `None` if it could not be read.
+    pub row: Option<Item>,
 }
-";
 
 fn create_request(issue: &NewIssue) -> serde_json::Value {
     let ids =
         |values: &[EditValue]| -> Vec<String> { values.iter().map(|v| v.id.clone()).collect() };
     serde_json::json!({
-        "query": CREATE_MUTATION,
+        // The row is requested apart from the ID, so that failing to read a part of it doesn't lose the ID as well,
+        // which would look as if the issue had not been created.
+        "query": format!(
+            "mutation ($input: CreateIssueInput!) {{ createIssue(input: $input) {{ \
+             issue {{ id number url }} row: issue {{ {CREATED_ROW_FIELDS} }} }} }}"
+        ),
         "variables": {
             "input": {
                 "repositoryId": issue.repository_id,
@@ -62,11 +71,13 @@ struct IssueNode {
     url: String,
 }
 
-/// Reads the response to creating an issue. Errors tell whether GitHub refused it, or it may have been created anyway.
-fn parse_created(body: &str) -> Result<IssueNode, AppError> {
+/// Reads the response to creating an issue, along with its row if it can be read. Errors tell whether GitHub refused it, or it may have been created anyway.
+fn parse_created(body: &str) -> Result<(IssueNode, Option<Item>), AppError> {
     #[derive(Deserialize)]
     struct Payload {
         issue: Option<IssueNode>,
+        /// Read separately, so that failing to read it isn't taken for a failure to create the issue.
+        row: Option<serde_json::Value>,
     }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -81,12 +92,12 @@ fn parse_created(body: &str) -> Result<IssueNode, AppError> {
     }
     let response: Response = serde_json::from_str(body)
         .map_err(|e| AppError::MaybeCreated(format!("Cannot read the response: {e}")))?;
-    if let Some(issue) = response
+    if let Some((issue, row)) = response
         .data
         .and_then(|data| data.create_issue)
-        .and_then(|payload| payload.issue)
+        .and_then(|payload| Some((payload.issue?, payload.row)))
     {
-        return Ok(issue);
+        return Ok((issue, row.and_then(github::parse_row)));
     }
     Err(match response.errors.into_iter().next() {
         // Refusals have a type (e.g. `FORBIDDEN`). Failures inside GitHub, such as timeouts, don't.
@@ -124,14 +135,14 @@ fn project_error(error: AppError) -> AppError {
     }
 }
 
-/// Creates an issue with its labels and assignees, then adds it to the projects. Returns its GraphQL node ID too.
+/// Creates an issue with its labels and assignees, then adds it to the projects.
 /// The two requests are retried separately when the token has to be replaced, so the issue is never created twice.
 pub async fn create<G, GFut, S, SFut>(
     issue: &NewIssue,
     get_token: G,
     invalidate_token: impl Fn() -> Result<(), AppError>,
     send: S,
-) -> Result<(String, CreatedIssue), AppError>
+) -> Result<Creation, AppError>
 where
     G: Fn() -> GFut,
     GFut: Future<Output = Result<String, AppError>>,
@@ -139,7 +150,7 @@ where
     SFut: Future<Output = Result<Reply, SendError>>,
 {
     let request = create_request(issue);
-    let node = auth::with_token(&get_token, &invalidate_token, |token| {
+    let (node, row) = auth::with_token(&get_token, &invalidate_token, |token| {
         let sending = send(token, request.clone());
         async move { parse_created(&sending.await.map_err(create_error)?.body) }
     })
@@ -155,12 +166,24 @@ where
         }
         None => Ok(()),
     };
-    let created = CreatedIssue {
-        number: node.number,
-        url: node.url,
-        project_error: added.err().map(project_error),
-    };
-    Ok((node.id, created))
+    let row = row.map(|row| Item {
+        labels: issue.labels.iter().map(Into::into).collect(),
+        assignees: issue.assignees.iter().map(Into::into).collect(),
+        projects: match added {
+            Ok(()) => issue.projects.iter().map(Into::into).collect(),
+            Err(_) => Vec::new(),
+        },
+        ..row
+    });
+    Ok(Creation {
+        id: node.id,
+        issue: CreatedIssue {
+            number: node.number,
+            url: node.url,
+            project_error: added.err().map(project_error),
+        },
+        row,
+    })
 }
 
 #[cfg(test)]
@@ -168,8 +191,10 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     use reqwest::StatusCode;
+    use serde_json::json;
 
     use super::*;
+    use crate::github::{Label, Person, Project};
 
     const CREATED: &str = r#"{"data":{"createIssue":{"issue":{"id":"I1","number":7,"url":"https://github.com/o/r/issues/7"}}}}"#;
     const ADDED: &str = r#"{"data":{"add0":{"clientMutationId":null}}}"#;
@@ -205,7 +230,7 @@ mod tests {
     }
 
     struct Run {
-        result: Result<(String, CreatedIssue), AppError>,
+        result: Result<Creation, AppError>,
         /// Token and body of each request.
         sent: Vec<(String, serde_json::Value)>,
     }
@@ -246,15 +271,120 @@ mod tests {
         }
     }
 
-    fn created(project_error: Option<AppError>) -> Result<(String, CreatedIssue), AppError> {
-        Ok((
-            "I1".into(),
-            CreatedIssue {
+    fn created(project_error: Option<AppError>) -> Result<Creation, AppError> {
+        Ok(Creation {
+            id: "I1".into(),
+            issue: CreatedIssue {
                 number: 7,
                 url: "https://github.com/o/r/issues/7".into(),
                 project_error,
             },
-        ))
+            row: None,
+        })
+    }
+
+    /// Response to creating an issue, with this as its row.
+    fn created_with_row(row: serde_json::Value) -> serde_json::Value {
+        let mut response: serde_json::Value = serde_json::from_str(CREATED).unwrap();
+        response["data"]["createIssue"]["row"] = row;
+        response
+    }
+
+    fn row_node() -> serde_json::Value {
+        json!({
+            "__typename": "Issue",
+            "id": "I1",
+            "number": 7,
+            "title": "Title",
+            "url": "https://github.com/o/r/issues/7",
+            "state": "OPEN",
+            "createdAt": "2026-12-31T00:00:00Z",
+            "updatedAt": "2026-12-31T00:00:00Z",
+            "repository": { "nameWithOwner": "o/r" },
+            "author": { "login": "me", "avatarUrl": "https://avatars/me" },
+            "labels": { "nodes": [] },
+            "comments": { "totalCount": 0 },
+            "assignees": { "nodes": [] },
+            "milestone": null,
+            "viewerCanLabel": true,
+            "viewerCanAssign": true,
+        })
+    }
+
+    #[test]
+    fn returns_the_row_with_what_was_entered() {
+        let mut issue = issue(&["P"]);
+        issue.labels[0].color = Some("d73a4a".into());
+        issue.assignees[0].avatar_url = Some("https://avatars/U".into());
+        issue.projects[0].url = Some("https://github.com/orgs/o/projects/1".into());
+        let response = created_with_row(row_node()).to_string();
+
+        let creation = run(&issue, vec![reply(&response), reply(ADDED)])
+            .result
+            .unwrap();
+        let row = creation.row.unwrap();
+        assert_eq!((row.id.as_str(), row.number), ("I1", 7));
+        assert_eq!(row.repository, "o/r");
+        assert_eq!(row.author.unwrap().login, "me");
+        assert_eq!(row.updated_at, "2026-12-31T00:00:00Z");
+        assert!(row.can_label && row.can_assign && !row.is_pull_request);
+        assert_eq!(
+            row.labels,
+            [Label {
+                name: "L".into(),
+                color: "d73a4a".into()
+            }]
+        );
+        assert_eq!(
+            row.assignees,
+            [Person {
+                login: "U".into(),
+                avatar_url: Some("https://avatars/U".into())
+            }]
+        );
+        assert_eq!(
+            row.projects,
+            [Project {
+                title: "P".into(),
+                url: "https://github.com/orgs/o/projects/1".into()
+            }]
+        );
+
+        // Not in the project if adding it failed.
+        let offline = Err(SendError::NotSent("offline".into()));
+        let creation = run(&issue, vec![reply(&response), offline]).result.unwrap();
+        assert!(creation.issue.project_error.is_some());
+        let row = creation.row.unwrap();
+        assert!(row.projects.is_empty());
+        assert_eq!(row.labels.len(), 1);
+    }
+
+    #[test]
+    fn failing_to_read_the_row_still_reports_the_issue() {
+        let mut refused = created_with_row(json!(null));
+        refused["errors"] = json!([{
+            "type": "FORBIDDEN",
+            "path": ["createIssue", "row", "repository"],
+            "message": "Resource not accessible",
+        }]);
+        let mut without_repository = row_node();
+        without_repository["repository"] = json!(null);
+        let mut misshapen = row_node();
+        misshapen["labels"] = json!("none");
+        let responses = [
+            refused,
+            created_with_row(without_repository),
+            created_with_row(misshapen),
+            created_with_row(json!("I1")),
+        ];
+        for response in responses {
+            let run = run(
+                &issue(&["P"]),
+                vec![reply(&response.to_string()), reply(ADDED)],
+            );
+            assert_eq!(run.result, created(None), "{response}");
+            assert_eq!(run.steps(), [("create", "t0"), ("add", "t0")]);
+        }
     }
 
     #[test]

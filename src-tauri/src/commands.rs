@@ -281,8 +281,9 @@ pub async fn get_new_issue_choices(
     engine.new_issue_choices(&repository_id, field).await
 }
 
-/// Creates an issue. `owner` is the tab whose issue lists are then refetched until the issue shows up
-/// (notified via `section-updated`). If only adding it to projects failed, succeeds with `projectError` set.
+/// Creates an issue and shows it right away in the lists it belongs to (notified via `section-updated`). `owner` is the tab
+/// whose issue lists are then refetched until GitHub's search finds it. If only adding it to projects failed, succeeds with
+/// `projectError` set.
 #[tauri::command]
 #[specta::specta]
 pub async fn create_issue(

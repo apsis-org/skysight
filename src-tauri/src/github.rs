@@ -33,6 +33,10 @@ macro_rules! common_fields {
     };
 }
 
+/// Fields that make up the row of an issue just created. Projects and linked PRs are left out: a token without permission
+/// to read them would get the creation itself refused.
+pub const CREATED_ROW_FIELDS: &str = concat!("__typename", common_fields!());
+
 /// Search prefix. Uses the legacy search (`type: ISSUE`), because in advanced search space-separated `repo:` qualifiers mean AND.
 macro_rules! search_head {
     () => {
@@ -571,6 +575,11 @@ impl Node {
             can_assign: self.viewer_can_assign,
         })
     }
+}
+
+/// Reads a row requested with `CREATED_ROW_FIELDS`. `None` if it doesn't have what a row needs.
+pub fn parse_row(node: serde_json::Value) -> Option<Item> {
+    serde_json::from_value::<Node>(node).ok()?.into_item()
 }
 
 /// Shapes the GraphQL response body.
@@ -2287,6 +2296,16 @@ pub mod tests {
             assert!(query.contains("assignees") && query.contains("milestone"));
             assert!(query.contains("avatarUrl(size: 40)"));
             assert!(query.contains("viewerCanLabel") && query.contains("viewerCanAssign"));
+        }
+    }
+
+    #[test]
+    fn creating_an_issue_does_not_request_what_a_token_may_not_read() {
+        for field in ["__typename", "nameWithOwner", "viewerCanLabel", "updatedAt"] {
+            assert!(CREATED_ROW_FIELDS.contains(field), "{field}");
+        }
+        for field in ["projectItems", "closedByPullRequestsReferences"] {
+            assert!(!CREATED_ROW_FIELDS.contains(field), "{field}");
         }
     }
 

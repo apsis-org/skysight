@@ -108,7 +108,7 @@ Click **New issue** above the list of issues, or press `n`. Only the repository 
 - Issue templates are not loaded. To use one, follow the link to GitHub's own form in the dialog.
 - If the connection is lost or GitHub fails while the issue is being created, Skysight can't tell whether it was created. It says so and keeps what you entered; check GitHub before trying again.
 - If the issue was created but could not be added to a project, the dialog shows the issue and the reason. Add it to the project from the list or on GitHub.
-- GitHub's search takes a while to find a new issue, so Skysight looks for it for up to a minute. It appears in the list only if it matches the view and the filters.
+- A new issue appears in the list right away, without waiting for GitHub's search to find it, but only if it matches the view and the filters.
 
 ## Commenting on, closing, and merging
 

@@ -17,7 +17,7 @@ use tokio::sync::Notify;
 use crate::auth::{self, TokenStore};
 use crate::cache::{Cache, SectionId, StoredSearch};
 use crate::config::{self, Config, OwnerConfig, QuerySpec, Selection, View};
-use crate::create::{self, CreatedIssue, NewIssue};
+use crate::create::{self, CreatedIssue, Creation, NewIssue};
 use crate::edit::{self, Delta, EditChoice, EditField, EditKey, EditTarget, Outgoing};
 use crate::error::AppError;
 use crate::github::{
@@ -311,6 +311,28 @@ impl Refetches {
             self.latest.remove(item_id);
         }
     }
+}
+
+/// Shows an issue created in the app in the lists that will have it, until GitHub's search finds it. Not if the account used
+/// to connect may have changed since `token_generation`. Returns `true` if there is a change to notify the frontend of.
+fn show_created(
+    state: &ConfigState,
+    cache: &Cache,
+    row: Item,
+    token_generation: u64,
+    created_at: SystemTime,
+) -> bool {
+    if state.token_generation != token_generation {
+        return false;
+    }
+    let queries = state.config.queries_finding_created(&row);
+    cache.add_created(row, queries, millis(created_at))
+}
+
+/// After an action was done, stops showing an issue created in the app if it is no longer open.
+/// Returns `true` if there is a change to notify the frontend of.
+fn hide_closed(cache: &Cache, action: &impl Action, item_id: &str) -> bool {
+    action.wanted_state().is_some_and(|state| state != "OPEN") && cache.remove_created(item_id)
 }
 
 /// Searches that have no result yet (what to fetch after the views were changed).
@@ -856,8 +878,16 @@ impl Engine {
                 kind,
                 query: spec.query.clone(),
             };
-            let stored = self.fetch_search(app, &search, UNIX_EPOCH).await?;
-            Ok::<_, AppError>((spec, Some(self.cache.overlay(&stored))))
+            // Fetching would wait for the same search if it is already running, delaying changes made in the app.
+            // The frontend is notified anyway if that search changes anything.
+            let stored = match self.cache.get(&spec.query) {
+                Some(stored) => stored,
+                None => {
+                    let fetched = self.fetch_search(app, &search, UNIX_EPOCH).await?;
+                    self.cache.overlay(&spec.query, &fetched)
+                }
+            };
+            Ok::<_, AppError>((spec, Some(stored)))
         }))
         .await?;
 
@@ -1002,18 +1032,24 @@ impl Engine {
         Ok(choices)
     }
 
-    /// Creates an issue, then refetches the issue lists of `owner`'s tab in the background until it shows up there.
-    /// Some of its searches may never find the issue, so the number of attempts is limited.
+    /// Creates an issue and shows it in the lists it belongs to right away. Then refetches the issue lists of `owner`'s tab
+    /// in the background until GitHub's search finds it, which some of the searches may never do, so the number of attempts
+    /// is limited.
     pub async fn create_issue(
         self: &Arc<Self>,
         app: &AppHandle,
         owner: String,
         issue: &NewIssue,
     ) -> Result<CreatedIssue, AppError> {
-        let gh_path = self.gh_path()?;
+        let (gh_path, token_generation) =
+            self.read_config(|state| (state.config.gh_path.clone(), state.token_generation))?;
         let client = &self.client;
         let sending = self.sending.read().await;
-        let (id, created) = create::create(
+        let Creation {
+            id,
+            issue: created,
+            row,
+        } = create::create(
             issue,
             || self.token(gh_path.clone()),
             || self.tokens.invalidate(),
@@ -1021,6 +1057,14 @@ impl Engine {
         )
         .await?;
         drop(sending);
+        // Added under the config lock, so it can't slip in after everything was discarded for another account.
+        let shown = row.is_some_and(|row| {
+            self.read_config(|state| show_created(state, &self.cache, row, token_generation, now()))
+                .unwrap_or_default()
+        });
+        if shown {
+            self.notify_updated(app, &owner, ItemKind::Issues);
+        }
         self.refetch_until(app, owner, ItemKind::Issues, id, Awaited::Present);
         Ok(created)
     }
@@ -1143,6 +1187,9 @@ impl Engine {
         )
         .await;
         drop(sending);
+        if result.is_ok() && hide_closed(&self.cache, action, &id) {
+            self.notify_updated(app, &owner, kind);
+        }
         if result
             .as_ref()
             .err()
@@ -1217,12 +1264,17 @@ impl Engine {
     }
 
     fn notify_edited(&self, app: &AppHandle, target: &EditTarget) {
+        self.notify_updated(app, &target.section_id, target.kind);
+    }
+
+    /// Notifies the UI that a change made in the app changed what is shown.
+    fn notify_updated(&self, app: &AppHandle, owner: &str, kind: ItemKind) {
         if self.quitting.load(Ordering::Relaxed) {
             return;
         }
         let _ = SectionUpdated {
-            section_id: target.section_id.clone(),
-            kind: target.kind,
+            section_id: owner.to_string(),
+            kind,
         }
         .emit(app);
     }
@@ -1559,6 +1611,61 @@ mod tests {
                 .sum::<Duration>()
                 <= REFETCH_TIMEOUT
         );
+    }
+
+    #[test]
+    fn shows_a_created_issue_until_it_is_closed() {
+        const ALL: &str = "is:issue is:open user:o sort:updated-desc";
+        let state = ConfigState {
+            config: Config::parse(
+                "owners:
+  - owner: o
+    issues:
+      - {name: All, allRepos: true, conditions: [all]}
+",
+            )
+            .unwrap(),
+            modified: None,
+            token_generation: 1,
+        };
+        let cache = Cache::default();
+        put(&cache, ALL);
+        let is_listed = || {
+            let stored = cache.get(ALL).unwrap();
+            !stored.result.as_ref().unwrap().items.is_empty()
+        };
+        let show = |repository: &str, token_generation: u64| {
+            let mut row = crate::cache::tests::item("new", "1");
+            row.repository = repository.into();
+            show_created(&state, &cache, row, token_generation, UNIX_EPOCH)
+        };
+        assert!(!show("o/r", 0), "created with another account");
+        assert!(!show("elsewhere/r", 1), "in no list");
+        assert!(!is_listed());
+        assert!(show("o/r", 1));
+        assert!(is_listed());
+        // The search itself is still waited for.
+        let searches = kind_searches(&state.config, "o", ItemKind::Issues);
+        assert_eq!(
+            queries(&searches_awaiting(
+                &cache,
+                &searches,
+                "new",
+                &Awaited::Present
+            )),
+            [ALL]
+        );
+
+        let comment = IssueAction::Comment { body: "Hi".into() };
+        let close = IssueAction::Close {
+            reason: CloseReason::Completed,
+        };
+        assert!(!hide_closed(&cache, &comment, "new"));
+        assert!(!hide_closed(&cache, &IssueAction::Reopen, "new"));
+        assert!(!hide_closed(&cache, &close, "another"));
+        assert!(is_listed());
+        assert!(hide_closed(&cache, &close, "new"));
+        assert!(!is_listed());
     }
 
     #[test]

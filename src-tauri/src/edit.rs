@@ -21,6 +21,16 @@ const MAX_PAGES: usize = 50;
 /// Color shown for a label whose color is unknown (GitHub's default).
 const DEFAULT_LABEL_COLOR: &str = "ededed";
 
+/// Whether a result whose fetch started at `fetched_at` may not show yet what was saved at `saved_at`.
+pub fn may_miss(fetched_at: f64, saved_at: f64) -> bool {
+    fetched_at < saved_at + SEARCH_LAG_MS
+}
+
+/// Whether what was saved at `saved_at` still has to be remembered. `oldest` is when the oldest stored result was fetched.
+pub fn is_needed(saved_at: f64, oldest: f64, now: f64) -> bool {
+    now < saved_at + KEEP_MS || may_miss(oldest, saved_at)
+}
+
 /// A column that can be changed from the list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -54,6 +64,36 @@ pub struct EditValue {
     pub avatar_url: Option<String>,
     /// Projects only.
     pub url: Option<String>,
+}
+
+impl From<&EditValue> for Label {
+    fn from(value: &EditValue) -> Self {
+        Label {
+            name: value.name.clone(),
+            color: value
+                .color
+                .clone()
+                .unwrap_or_else(|| DEFAULT_LABEL_COLOR.into()),
+        }
+    }
+}
+
+impl From<&EditValue> for Person {
+    fn from(value: &EditValue) -> Self {
+        Person {
+            login: value.name.clone(),
+            avatar_url: value.avatar_url.clone(),
+        }
+    }
+}
+
+impl From<&EditValue> for Project {
+    fn from(value: &EditValue) -> Self {
+        Project {
+            title: value.name.clone(),
+            url: value.url.clone().unwrap_or_default(),
+        }
+    }
 }
 
 /// A value offered in the cell editor.
@@ -148,7 +188,7 @@ impl Edit {
     /// Whether a result whose fetch started at `fetched_at` may not show this change yet.
     fn applies_to(&self, fetched_at: f64) -> bool {
         match self.state {
-            State::Done(at) => fetched_at < at + SEARCH_LAG_MS,
+            State::Done(at) => may_miss(fetched_at, at),
             _ => true,
         }
     }
@@ -160,53 +200,37 @@ impl Edit {
                 &self.action,
                 |label| &label.name,
                 |value| Some(&value.name),
-                |value| Label {
-                    name: value.name.clone(),
-                    color: value
-                        .color
-                        .clone()
-                        .unwrap_or_else(|| DEFAULT_LABEL_COLOR.into()),
-                },
             ),
             EditField::Assignees => patch(
                 &mut item.assignees,
                 &self.action,
                 |person| &person.login,
                 |value| Some(&value.name),
-                |value| Person {
-                    login: value.name.clone(),
-                    avatar_url: value.avatar_url.clone(),
-                },
             ),
             EditField::Project => patch(
                 &mut item.projects,
                 &self.action,
                 |project| &project.url,
                 |value| value.url.as_deref(),
-                |value| Project {
-                    title: value.name.clone(),
-                    url: value.url.clone().unwrap_or_default(),
-                },
             ),
         }
     }
 }
 
 /// Applies a change to a list shown in a row. `key` and `value_key` identify a value (the rows don't have node IDs).
-fn patch<T>(
+fn patch<T: for<'a> From<&'a EditValue>>(
     list: &mut Vec<T>,
     action: &Action,
     key: impl Fn(&T) -> &str,
     value_key: impl Fn(&EditValue) -> Option<&str>,
-    make: impl Fn(&EditValue) -> T,
 ) {
     match action {
-        Action::Actual(values) => *list = values.iter().map(make).collect(),
+        Action::Actual(values) => *list = values.iter().map(T::from).collect(),
         Action::Delta(delta) => {
             list.retain(|t| !delta.remove.iter().any(|v| value_key(v) == Some(key(t))));
             for value in &delta.add {
                 if !list.iter().any(|t| value_key(value) == Some(key(t))) {
-                    list.push(make(value));
+                    list.push(T::from(value));
                 }
             }
         }
@@ -501,7 +525,7 @@ impl EditLog {
     /// Forgets saved changes that no result needs anymore. `oldest` is when the oldest stored result was fetched.
     pub fn prune(&mut self, oldest: f64, now: f64) {
         self.edits.retain(|e| match e.state {
-            State::Done(at) => now < at + KEEP_MS || e.applies_to(oldest),
+            State::Done(at) => is_needed(at, oldest, now),
             _ => true,
         });
     }

@@ -1,5 +1,6 @@
 //! Reading and writing the config file (`~/.config/skysight/config.yml`).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -8,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::error::AppError;
-use crate::github::{ItemKind, with_kind};
+use crate::github::{Item, ItemKind, with_kind};
 
 const DEFAULT_POLL_INTERVAL_MINUTES: u32 = 5;
 /// Auto-refresh intervals (minutes) selectable in the UI (status bar). The config file may also contain other values (1 or more).
@@ -85,6 +86,21 @@ impl Condition {
 
     fn applies_to(self, kind: ItemKind) -> bool {
         self != Condition::ReviewRequested || kind == ItemKind::Prs
+    }
+
+    /// Whether an issue you just created meets it. You are its author.
+    fn finds_created(self, issue: &Item) -> bool {
+        match self {
+            Condition::All => true,
+            Condition::Author => issue.author.is_some(),
+            Condition::Assignee => issue.author.as_ref().is_some_and(|me| {
+                issue
+                    .assignees
+                    .iter()
+                    .any(|a| a.login.eq_ignore_ascii_case(&me.login))
+            }),
+            Condition::ReviewRequested => false,
+        }
     }
 }
 
@@ -235,6 +251,22 @@ impl View {
     /// - One query per filter; results are merged with duplicates removed. With two or more filters, rows get the filter's marker.
     /// - Most recently updated first, so that the newest items are kept when there are more than GitHub returns.
     pub fn queries(&self, owner: &str, kind: ItemKind) -> Vec<QuerySpec> {
+        self.condition_queries(owner, kind)
+            .into_iter()
+            .map(|(_, spec)| spec)
+            .collect()
+    }
+
+    /// Whether the view fetches the repository (`owner/name`).
+    fn covers(&self, owner: &str, repository: &str) -> bool {
+        repository.split_once('/').is_some_and(|(login, name)| {
+            login.eq_ignore_ascii_case(owner)
+                && (self.all_repos || self.repos.iter().any(|r| r.eq_ignore_ascii_case(name)))
+        })
+    }
+
+    /// `queries`, with the filter each one is for.
+    fn condition_queries(&self, owner: &str, kind: ItemKind) -> Vec<(Condition, QuerySpec)> {
         let owner = owner.to_lowercase();
         let scope = if self.all_repos {
             format!("user:{owner}")
@@ -263,10 +295,11 @@ impl View {
                     Some(qualifier) => format!("is:open {scope} {qualifier} sort:updated-desc"),
                     None => format!("is:open {scope} sort:updated-desc"),
                 };
-                QuerySpec {
+                let spec = QuerySpec {
                     query: with_kind(&query, kind),
                     tag: tagged.then(|| condition.tag().to_string()),
-                }
+                };
+                (condition, spec)
             })
             .collect()
     }
@@ -442,6 +475,18 @@ impl Config {
         self.owners
             .iter()
             .find(|o| o.owner.eq_ignore_ascii_case(owner))
+    }
+
+    /// Queries of the views that find an issue you just created, once GitHub's search knows it.
+    pub fn queries_finding_created(&self, issue: &Item) -> HashSet<String> {
+        self.owners
+            .iter()
+            .flat_map(|owner| owner.issues.iter().map(move |view| (&owner.owner, view)))
+            .filter(|(owner, view)| view.covers(owner, &issue.repository))
+            .flat_map(|(owner, view)| view.condition_queries(owner, ItemKind::Issues))
+            .filter(|(condition, _)| condition.finds_created(issue))
+            .map(|(_, spec)| spec.query)
+            .collect()
     }
 
     /// Changes to the auto-refresh interval chosen in the UI. Values not among the UI choices (`POLL_INTERVAL_CHOICES`) are rejected.
@@ -1276,6 +1321,47 @@ hiddenOwners: [apsis-org]
                 .queries("o", ItemKind::Prs)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn finds_the_queries_that_will_have_a_created_issue() {
+        use crate::github::Person;
+
+        let config = Config::parse(
+            "owners:
+  - owner: Apsis-Org
+    issues:
+      - {name: All, allRepos: true, conditions: [all]}
+      - {name: Mine, repos: [Web], conditions: [author, assignee]}
+      - {name: Bugs, allRepos: true, conditions: [all], labels: [bug]}
+      - {name: Other, repos: [api], conditions: [all]}
+    prs:
+      - {name: Mine, allRepos: true, conditions: [author]}
+  - owner: other
+    issues:
+      - {name: All, allRepos: true, conditions: [all]}
+      - {name: Web, repos: [web], conditions: [all]}
+",
+        )
+        .unwrap();
+        let person = |login: &str| Person {
+            login: login.into(),
+            avatar_url: None,
+        };
+        let found = |assignee: &str| {
+            let mut issue = crate::cache::tests::item("new", "1");
+            issue.repository = "apsis-org/web".into();
+            issue.author = Some(person("Me"));
+            issue.assignees = vec![person(assignee)];
+            let mut queries: Vec<_> = config.queries_finding_created(&issue).into_iter().collect();
+            queries.sort_unstable();
+            queries
+        };
+        const ASSIGNED: &str = "is:issue is:open repo:apsis-org/web assignee:@me sort:updated-desc";
+        const CREATED: &str = "is:issue is:open repo:apsis-org/web author:@me sort:updated-desc";
+        const ALL: &str = "is:issue is:open user:apsis-org sort:updated-desc";
+        assert_eq!(found("me"), [ASSIGNED, CREATED, ALL]);
+        assert_eq!(found("someone"), [CREATED, ALL]);
     }
 
     #[test]

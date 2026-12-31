@@ -1,12 +1,13 @@
 //! Keeps the latest search results in memory only. Nothing is written to disk.
 //!
 //! Results are kept per search (the query string), not per view, so views that need the same search share its result.
-//! Changes made in the app are kept next to them and laid over the results, since GitHub's search shows them only later.
+//! Changes made in the app, including issues created, are kept next to them and laid over the results, since GitHub's
+//! search shows them only later.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use crate::edit::{EditChoice, EditKey, EditLog};
+use crate::edit::{self, EditChoice, EditKey, EditLog};
 use crate::error::AppError;
 use crate::github::{Item, SearchResult};
 
@@ -77,10 +78,53 @@ fn has_changed(old: Option<&StoredSearch>, new: &StoredSearch) -> bool {
     }
 }
 
+/// An issue created in the app.
+struct CreatedRow {
+    item: Item,
+    /// The searches that will find it.
+    queries: HashSet<String>,
+    /// UNIX time in milliseconds.
+    created_at: f64,
+}
+
 #[derive(Default)]
 struct Contents {
     entries: HashMap<String, Arc<StoredSearch>>,
+    created: Vec<CreatedRow>,
     edits: EditLog,
+}
+
+impl Contents {
+    /// Lays the changes made in the app over a result. Created issues come first, so that changes to them are shown too.
+    fn overlay(&self, query: &str, stored: &Arc<StoredSearch>) -> Arc<StoredSearch> {
+        self.edits.overlay(&self.with_created(query, stored))
+    }
+
+    /// Adds the issues created in the app that the result may not have yet.
+    fn with_created(&self, query: &str, stored: &Arc<StoredSearch>) -> Arc<StoredSearch> {
+        let Some(result) = &stored.result else {
+            return Arc::clone(stored);
+        };
+        let missing: Vec<&Item> = self
+            .created
+            .iter()
+            .filter(|c| c.queries.contains(query) && edit::may_miss(stored.result_at, c.created_at))
+            .map(|c| &c.item)
+            .filter(|item| result.items.iter().all(|i| i.id != item.id))
+            .collect();
+        if missing.is_empty() {
+            return Arc::clone(stored);
+        }
+        let added = u32::try_from(missing.len()).unwrap_or(u32::MAX);
+        Arc::new(StoredSearch {
+            result: Some(Arc::new(SearchResult {
+                total_count: result.total_count.saturating_add(added),
+                truncated: result.truncated,
+                items: missing.into_iter().chain(&result.items).cloned().collect(),
+            })),
+            ..StoredSearch::clone(stored)
+        })
+    }
 }
 
 /// Latest result per search, and the changes made in the app.
@@ -94,7 +138,7 @@ impl Cache {
     pub fn get(&self, query: &str) -> Option<Arc<StoredSearch>> {
         let contents = self.contents.lock().ok()?;
         let stored = contents.entries.get(query)?;
-        Some(contents.edits.overlay(stored))
+        Some(contents.overlay(query, stored))
     }
 
     /// Latest result as GitHub returned it.
@@ -102,12 +146,40 @@ impl Cache {
         self.contents.lock().ok()?.entries.get(query).cloned()
     }
 
-    /// Lays the changes made in the app over a result.
-    pub fn overlay(&self, stored: &Arc<StoredSearch>) -> Arc<StoredSearch> {
+    /// Lays the changes made in the app over a result of the search `query`.
+    pub fn overlay(&self, query: &str, stored: &Arc<StoredSearch>) -> Arc<StoredSearch> {
         self.contents.lock().map_or_else(
             |_| Arc::clone(stored),
-            |contents| contents.edits.overlay(stored),
+            |contents| contents.overlay(query, stored),
         )
+    }
+
+    /// Shows an issue created at `created_at` (UNIX time in milliseconds) in the results of `queries` until they have it.
+    /// Returns `true` if there is a change to notify the frontend of.
+    pub fn add_created(&self, item: Item, queries: HashSet<String>, created_at: f64) -> bool {
+        if queries.is_empty() {
+            return false;
+        }
+        let Ok(mut contents) = self.contents.lock() else {
+            return false;
+        };
+        contents.created.push(CreatedRow {
+            item,
+            queries,
+            created_at,
+        });
+        true
+    }
+
+    /// Stops showing an issue created in the app where the search hasn't found it (when it was closed).
+    /// Returns `true` if there is a change to notify the frontend of.
+    pub fn remove_created(&self, item_id: &str) -> bool {
+        let Ok(mut contents) = self.contents.lock() else {
+            return false;
+        };
+        let before = contents.created.len();
+        contents.created.retain(|c| c.item.id != item_id);
+        contents.created.len() < before
     }
 
     /// Lays the changes made in the app over the choices read at `read_at`.
@@ -135,8 +207,8 @@ impl Cache {
         let old = contents
             .entries
             .get(query)
-            .map(|old| contents.edits.overlay(old));
-        let changed = has_changed(old.as_deref(), &contents.edits.overlay(&search));
+            .map(|old| contents.overlay(query, old));
+        let changed = has_changed(old.as_deref(), &contents.overlay(query, &search));
         contents.entries.insert(query.to_string(), search);
         let oldest = contents
             .entries
@@ -145,13 +217,17 @@ impl Cache {
             .map(|s| s.result_at)
             .fold(f64::INFINITY, f64::min);
         contents.edits.prune(oldest, now);
+        contents
+            .created
+            .retain(|c| edit::is_needed(c.created_at, oldest, now));
         changed
     }
 
-    /// Discards every result (when the account used to connect may have changed).
+    /// Discards every result and the issues created (when the account used to connect may have changed).
     pub fn clear(&self) {
         if let Ok(mut contents) = self.contents.lock() {
             contents.entries.clear();
+            contents.created.clear();
         }
     }
 
@@ -347,6 +423,124 @@ pub mod tests {
         // Removed on GitHub later.
         assert!(cache.put("q", found(&[], 200_000.0), 200_000.0));
         assert_eq!(shown(&cache), 0);
+    }
+
+    /// A result of a search that started at `at`.
+    fn found(ids: &[&str], at: f64) -> Arc<StoredSearch> {
+        Arc::new(StoredSearch {
+            fetched_at: at,
+            result_at: at,
+            ..data(ids.iter().map(|id| item(id, "1")).collect())
+        })
+    }
+
+    /// IDs and total count of a result.
+    fn shown(stored: &StoredSearch) -> (Vec<&str>, u32) {
+        let result = stored.result.as_ref().unwrap();
+        let ids = result.items.iter().map(|i| i.id.as_str()).collect();
+        (ids, result.total_count)
+    }
+
+    #[test]
+    fn a_created_issue_is_shown_only_in_the_searches_that_will_find_it() {
+        let cache = Cache::default();
+        cache.put("q", found(&["a"], 0.0), 0.0);
+        cache.put("other", found(&["a"], 0.0), 0.0);
+        assert!(!cache.add_created(item("new", "2"), HashSet::new(), 1_000.0));
+        assert!(cache.add_created(item("new", "2"), HashSet::from(["q".into()]), 1_000.0));
+
+        assert_eq!(shown(&cache.get("q").unwrap()), (vec!["new", "a"], 2));
+        assert_eq!(shown(&cache.get("other").unwrap()), (vec!["a"], 1));
+        let result = found(&["b"], 0.0);
+        assert_eq!(shown(&cache.overlay("q", &result)), (vec!["new", "b"], 2));
+        assert_eq!(shown(&cache.overlay("other", &result)), (vec!["b"], 1));
+        assert_eq!(
+            shown(&cache.get_fetched("q").unwrap()),
+            (vec!["a"], 1),
+            "still looked for"
+        );
+
+        // Nothing to add to while the search has never succeeded.
+        let failed = Arc::new(StoredSearch {
+            result: None,
+            ..StoredSearch::clone(&result)
+        });
+        assert_eq!(cache.overlay("q", &failed), failed);
+    }
+
+    #[test]
+    fn a_created_issue_gives_way_to_the_one_found() {
+        let cache = Cache::default();
+        cache.put("q", found(&["a"], 0.0), 0.0);
+        cache.add_created(item("new", "1"), HashSet::from(["q".into()]), 1_000.0);
+        // The search hasn't caught up, then it has: nothing changes on screen.
+        assert!(!cache.put("q", found(&["a"], 2_000.0), 2_000.0));
+        assert_eq!(shown(&cache.get("q").unwrap()), (vec!["new", "a"], 2));
+        assert!(!cache.put("q", found(&["a", "new"], 5_000.0), 5_000.0));
+        assert_eq!(shown(&cache.get("q").unwrap()), (vec!["a", "new"], 2));
+    }
+
+    #[test]
+    fn a_created_issue_is_not_added_to_later_results() {
+        let cache = Cache::default();
+        cache.put("q", found(&["a"], 0.0), 0.0);
+        cache.add_created(item("new", "1"), HashSet::from(["q".into()]), 1_000.0);
+        assert!(!cache.put("q", found(&["a"], 60_999.0), 62_000.0));
+        // By now the search would have it, so it was closed or moved elsewhere.
+        assert!(cache.put("q", found(&["a"], 61_000.0), 62_000.0));
+        assert_eq!(shown(&cache.get("q").unwrap()), (vec!["a"], 1));
+
+        // Remembered while a result needs it, however long ago it was created.
+        let created = |cache: &Cache| cache.contents.lock().unwrap().created.len();
+        const LATER: f64 = 3_600_000.0;
+        cache.put("old", found(&[], 0.0), LATER);
+        assert_eq!(created(&cache), 1);
+        cache.put("old", found(&[], LATER), LATER);
+        assert_eq!(created(&cache), 0);
+    }
+
+    #[test]
+    fn a_created_issue_can_be_changed_and_removed() {
+        let cache = Cache::default();
+        cache.put("q", found(&["a"], 0.0), 0.0);
+        cache.add_created(item("new", "1"), HashSet::from(["q".into()]), 1_000.0);
+        cache
+            .with_edits(|edits| {
+                let label = EditValue {
+                    id: "L".into(),
+                    name: "bug".into(),
+                    color: None,
+                    avatar_url: None,
+                    url: None,
+                };
+                let target = EditTarget {
+                    section_id: "o".into(),
+                    kind: ItemKind::Issues,
+                    item_id: "new".into(),
+                    reference: "o/r#1".into(),
+                };
+                let delta = Delta {
+                    add: vec![label],
+                    remove: Vec::new(),
+                };
+                edits.register(target, EditField::Labels, delta);
+            })
+            .unwrap();
+        let stored = cache.get("q").unwrap();
+        assert_eq!(
+            stored.result.as_ref().unwrap().items[0].labels[0].name,
+            "bug"
+        );
+
+        assert!(!cache.remove_created("a"));
+        assert!(cache.remove_created("new"));
+        assert_eq!(shown(&cache.get("q").unwrap()), (vec!["a"], 1));
+
+        // Discarded along with the results when the account changes.
+        cache.add_created(item("new", "1"), HashSet::from(["q".into()]), 1_000.0);
+        cache.clear();
+        cache.put("q", found(&["a"], 2_000.0), 2_000.0);
+        assert_eq!(shown(&cache.get("q").unwrap()), (vec!["a"], 1));
     }
 
     #[test]
