@@ -166,20 +166,28 @@ export function BodyForm({
           >
             Cancel
           </button>
-          {/* Not `disabled`, which would take the focus away while saving. */}
+          {/*
+           * Not `disabled`, which would take the focus away while saving. With keys, so that Overwrite doesn't take over the
+           * focus from Save: pressing Enter once more would overwrite before the one on GitHub was looked at.
+           */}
           {isConflicting ? (
             <button
+              key="overwrite"
               type="button"
               className="picker-button danger"
               aria-disabled={!canOverwrite}
               onClick={() => {
-                if (canOverwrite) onOverwrite(latest);
+                if (!canOverwrite) return;
+                // This button is about to be removed.
+                focusDetail();
+                onOverwrite(latest);
               }}
             >
               {sending === "body" ? "Saving…" : "Overwrite"}
             </button>
           ) : (
             <button
+              key="save"
               type="button"
               className="picker-button"
               aria-disabled={!canSave}

@@ -25,9 +25,21 @@ pub struct BodyEdit {
     pub base_body: String,
     /// `updatedAt` of the issue / PR as of `base_body`.
     pub base_updated_at: String,
+    /// Bodies sent earlier during this edit without learning whether they were saved.
+    pub sent_bodies: Vec<String>,
 }
 
 impl BodyEdit {
+    /// Whether the body that was read is one the user means to replace: the one they started from, or one they sent
+    /// themselves, which was saved after all.
+    fn replaces(&self, read: &ItemBody) -> bool {
+        is_same(&read.body, &self.base_body)
+            || self
+                .sent_bodies
+                .iter()
+                .any(|sent| is_same(&read.body, sent))
+    }
+
     /// Whether what was read is from before the user started editing. GitHub may take a while to show a change, so this
     /// happens when the user saves again right after saving.
     fn is_outdated(&self, read: &ItemBody) -> bool {
@@ -126,9 +138,9 @@ fn not_sent(error: AppError) -> AppError {
     }
 }
 
-/// Saves the body of the issue / PR `id` (GraphQL node ID) and returns it as saved. Fails with `BodyChanged` if it was
-/// changed on GitHub since the user started editing. Sent only once: if the reply doesn't tell whether it was saved, the
-/// body read afterwards decides.
+/// Saves the body of the issue / PR `id` (GraphQL node ID) and returns it as saved, or `None` if it was saved but could not
+/// be read afterwards. Fails with `BodyChanged` if it was changed on GitHub since the user started editing. Sent only once:
+/// if the reply doesn't tell whether it was saved, the body read afterwards decides.
 pub async fn save<G, GFut, S, SFut, W, WFut>(
     id: &str,
     kind: ItemKind,
@@ -137,7 +149,7 @@ pub async fn save<G, GFut, S, SFut, W, WFut>(
     invalidate_token: impl Fn() -> Result<(), AppError>,
     send: S,
     wait: W,
-) -> Result<ItemBody, AppError>
+) -> Result<Option<ItemBody>, AppError>
 where
     G: Fn() -> GFut,
     GFut: Future<Output = Result<String, AppError>>,
@@ -157,9 +169,9 @@ where
     // An outdated read tells nothing about what the body is now.
     if !edit.is_outdated(&current) {
         if is_same(&current.body, &edit.body) {
-            return Ok(current);
+            return Ok(Some(current));
         }
-        if !is_same(&current.body, &edit.base_body) {
+        if !edit.replaces(&current) {
             return Err(AppError::BodyChanged);
         }
     }
@@ -170,10 +182,11 @@ where
         async move { parse_saved(&sending.await.map_err(action_error)?.body) }
     })
     .await;
-    let reason = match saved {
-        Ok(Some(saved)) => return Ok(saved),
-        Ok(None) => "The response doesn't show the change".to_string(),
-        Err(AppError::OutcomeUnknown(message)) => message,
+    // Why it isn't known whether it was saved. `None` if it was, and only the body is missing.
+    let unknown = match saved {
+        Ok(Some(saved)) => return Ok(Some(saved)),
+        Ok(None) => None,
+        Err(AppError::OutcomeUnknown(message)) => Some(message),
         Err(error) => return Err(error),
     };
 
@@ -184,13 +197,16 @@ where
         is_unchanged = match read().await {
             Ok(read) if !edit.is_outdated(&read) => {
                 if is_same(&read.body, &edit.body) {
-                    return Ok(read);
+                    return Ok(Some(read));
                 }
-                is_same(&read.body, &edit.base_body)
+                edit.replaces(&read)
             }
             _ => false,
         };
     }
+    let Some(reason) = unknown else {
+        return Ok(None);
+    };
     Err(if is_unchanged {
         AppError::Unchanged(format!("The body is still the same. ({reason})"))
     } else {
@@ -228,7 +244,7 @@ mod tests {
     }
 
     struct Run {
-        result: Result<ItemBody, AppError>,
+        result: Result<Option<ItemBody>, AppError>,
         /// Token and body of each request.
         sent: Vec<(String, serde_json::Value)>,
         waits: Vec<Duration>,
@@ -247,16 +263,27 @@ mod tests {
         }
 
         fn body(&self) -> &str {
-            &self.result.as_ref().unwrap().body
+            &self.result.as_ref().unwrap().as_ref().unwrap().body
         }
     }
 
     /// Changes "Old" to `body`, answering the requests with `replies` in order. Tokens are `t0`, then `t1` once discarded.
     fn run_kind(kind: ItemKind, body: &str, replies: Vec<Result<Reply, SendError>>) -> Run {
+        run_again(kind, &[], body, replies)
+    }
+
+    /// Like `run_kind`, after sending `sent_bodies` without learning whether they were saved.
+    fn run_again(
+        kind: ItemKind,
+        sent_bodies: &[&str],
+        body: &str,
+        replies: Vec<Result<Reply, SendError>>,
+    ) -> Run {
         let edit = BodyEdit {
             body: body.into(),
             base_body: "Old".into(),
             base_updated_at: BASE.into(),
+            sent_bodies: sent_bodies.iter().map(ToString::to_string).collect(),
         };
         let generation = Cell::new(0);
         let replies = RefCell::new(replies.into_iter());
@@ -314,11 +341,11 @@ mod tests {
             let run = run_kind(kind, "New", vec![read("Old", BASE), saved("New")]);
             assert_eq!(
                 run.result,
-                Ok(ItemBody {
+                Ok(Some(ItemBody {
                     body: "New".into(),
                     body_html: "<p>New</p>".into(),
                     updated_at: LATER.into(),
-                })
+                }))
             );
             assert_eq!(run.steps(), [("read", "t0"), ("save", "t0")]);
             assert_eq!(run.sent[0].1["variables"], json!({ "id": "ID" }));
@@ -381,7 +408,7 @@ mod tests {
         // Changing it back has to be sent too, though it looks as if it was saved already.
         let back = run("Older", vec![read("Older", EARLIER), saved("Older")]);
         assert_eq!(back.steps(), [("read", "t0"), ("save", "t0")]);
-        assert_eq!(back.result.unwrap().updated_at, LATER);
+        assert_eq!(back.result.unwrap().unwrap().updated_at, LATER);
     }
 
     #[test]
@@ -392,10 +419,6 @@ mod tests {
                 Err(SendError::Status(StatusCode::BAD_GATEWAY, String::new())),
                 reply("<html>"),
                 reply(r#"{"data":null,"errors":[{"message":"Something went wrong"}]}"#),
-                // Saved, but the body could not be read.
-                reply(
-                    r#"{"data":{"done":{"item":null}},"errors":[{"type":"FORBIDDEN","message":"No"}]}"#,
-                ),
             ]
         };
         for outcome in unknown() {
@@ -455,6 +478,51 @@ mod tests {
                 Err(AppError::OutcomeUnknown("timed out".into()))
             );
         }
+    }
+
+    #[test]
+    fn is_saved_even_if_the_body_cannot_be_read_afterwards() {
+        let unread = || {
+            reply(
+                r#"{"data":{"done":{"item":null}},"errors":[{"type":"FORBIDDEN","message":"No"}]}"#,
+            )
+        };
+        let shown = run("New", vec![read("Old", BASE), unread(), read("New", LATER)]);
+        assert_eq!(shown.body(), "New");
+        assert_eq!(shown.waits, CONFIRM_AFTER[..1]);
+        for (first, second) in [
+            // GitHub may take a while to show it.
+            (read("Old", BASE), read("Old", BASE)),
+            (interrupted(), interrupted()),
+            // Changed by someone else right after.
+            (read("Old", BASE), read("Theirs", LATER)),
+        ] {
+            let run = run("New", vec![read("Old", BASE), unread(), first, second]);
+            assert_eq!(run.result, Ok(None));
+            assert_eq!(run.waits, CONFIRM_AFTER);
+        }
+    }
+
+    #[test]
+    fn a_body_sent_earlier_is_no_conflict() {
+        let again = |replies| run_again(ItemKind::Issues, &["First", "Second"], "New", replies);
+        // Whichever of them was saved after all.
+        for body in ["Old", "First\r\n", "Second"] {
+            let run = again(vec![read(body, LATER), saved("New")]);
+            assert_eq!(run.body(), "New");
+            assert_eq!(run.steps(), [("read", "t0"), ("save", "t0")]);
+        }
+        let theirs = again(vec![read("Theirs", LATER)]);
+        assert_eq!(theirs.result, Err(AppError::BodyChanged));
+
+        let unchanged = again(vec![
+            read("First", LATER),
+            interrupted(),
+            read("First", LATER),
+            read("First", LATER),
+        ]);
+        let error = unchanged.result.unwrap_err();
+        assert!(matches!(error, AppError::Unchanged(_)), "{error:?}");
     }
 
     #[test]

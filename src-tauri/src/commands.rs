@@ -137,7 +137,7 @@ pub async fn run_issue_action(
 
 /// Saves the body of an issue / PR, unless it was changed on GitHub since the user started editing it (`bodyChanged`).
 /// `owner` is the tab whose lists of this `kind` are then refetched until they show the change (notified via
-/// `section-updated`). Returns the body as saved.
+/// `section-updated`). Returns the body as saved, or `null` if it was saved but could not be read afterwards.
 #[tauri::command]
 #[specta::specta]
 pub async fn update_body(
@@ -147,7 +147,7 @@ pub async fn update_body(
     kind: ItemKind,
     id: String,
     edit: BodyEdit,
-) -> Result<ItemBody, AppError> {
+) -> Result<Option<ItemBody>, AppError> {
     engine.update_body(&app, owner, kind, id, &edit).await
 }
 

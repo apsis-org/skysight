@@ -787,7 +787,7 @@ async function updateBody(
   }
   const { body } = itemBody(id);
   if (body !== edit.body) {
-    if (body !== edit.baseBody) return fail({ kind: "bodyChanged" });
+    if (![edit.baseBody, ...edit.sentBodies].includes(body)) return fail({ kind: "bodyChanged" });
     bodies.set(id, edit.body);
     changeState(owner, kind, id, findItem(id).state);
   }

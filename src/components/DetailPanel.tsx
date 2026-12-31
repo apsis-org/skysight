@@ -26,7 +26,9 @@ import { type ActionKind, isInWantedState, withStatus } from "../lib/prActions";
 import { addPostedComment, getPostedComments, settlePostedComments } from "../lib/postedComments";
 import {
   type BodyDraft,
+  afterFailedSave,
   getPrWork,
+  isSameBody,
   startBodyEdit,
   subscribePrWork,
   updatePrWork,
@@ -77,19 +79,29 @@ function expireDetail(id: string) {
 }
 
 /**
- * Fetch a row's body and comments, again when it was updated on GitHub, and when `reloads` changes after `expireDetail`.
- * `detail` is `null` until fetched for the first time. `isExpired` is whether it still has to be refetched after `expireDetail`.
+ * Fetch a row's body and comments, again when it was updated on GitHub, after `expireDetail`, and when `reloads` changes if
+ * that failed. `detail` is `null` until fetched for the first time. `isCurrent` is whether it was fetched for the row as it is
+ * now, and `isExpired` whether it still has to be refetched after `expireDetail`.
  */
 function useItemDetail(
   { id, updatedAt }: Item,
   reloads: number,
-): { detail: ItemDetail | null; isExpired: boolean; error: AppError | null } {
+): {
+  detail: ItemDetail | null;
+  isCurrent: boolean;
+  isExpired: boolean;
+  error: AppError | null;
+} {
   const key = `${id}@${updatedAt}#${reloads}`;
   const [loaded, setLoaded] = useState<{ key: string; error: AppError | null }>({
     key: "",
     error: null,
   });
+  const cached = cache.get(id);
+  const isExpired = cached?.updatedAt === null;
 
+  // `isExpired` is a dependency because the panel may have been reopened since the action that expired the detail was
+  // sent. `reloads` then changes only in the panel that sent it.
   useEffect(() => {
     if (cache.get(id)?.updatedAt === updatedAt) return;
     let cancelled = false;
@@ -107,12 +119,12 @@ function useItemDetail(
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [key, id, updatedAt]);
+  }, [key, id, updatedAt, isExpired]);
 
-  const cached = cache.get(id);
   return {
     detail: cached ? withSavedBody(id, cached.detail) : null,
-    isExpired: cached?.updatedAt === null,
+    isCurrent: cached?.updatedAt === updatedAt,
+    isExpired,
     error: loaded.key === key ? loaded.error : null,
   };
 }
@@ -296,7 +308,7 @@ export function DetailPanel({
   } = useItemStatus(row, isListed, reloads);
   const itemStatus = prStatus ?? issueStatus;
   const item = withStatus(row, itemStatus);
-  const { detail, isExpired, error } = useItemDetail(item, reloads);
+  const { detail, isCurrent, isExpired, error } = useItemDetail(item, reloads);
   const work = useSyncExternalStore(subscribePrWork, () => getPrWork(row.id));
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -356,14 +368,18 @@ export function DetailPanel({
       body: bodyEdit.draft,
       baseBody: bodyEdit.base.body,
       baseUpdatedAt: bodyEdit.base.updatedAt,
+      sentBodies: [...bodyEdit.sent],
     });
     // The body on GitHub is, or may be, another one than what was fetched.
     if (result.status === "ok" || result.error.kind !== "actionRefused") expireDetail(id);
     if (result.status === "ok") {
-      rememberSavedBody(id, result.data);
-      updatePrWork(id, { sending: null, bodyEdit: null });
+      if (result.data) rememberSavedBody(id, result.data);
+      const replacedBody = result.data ? null : bodyEdit.base.body;
+      updatePrWork(id, { sending: null, bodyEdit: null, replacedBody });
     } else {
-      updatePrWork(id, { sending: null, bodyFailure: result.error });
+      // The field is read-only meanwhile, so this is still the edit.
+      const failedEdit = afterFailedSave(bodyEdit, result.error);
+      updatePrWork(id, { sending: null, bodyEdit: failedEdit, bodyFailure: result.error });
     }
     reload();
   };
@@ -381,6 +397,13 @@ export function DetailPanel({
   useEffect(() => {
     if (outdatedFailure) updatePrWork(row.id, { failure: null });
   }, [outdatedFailure, row.id]);
+
+  // The body that could not be read after saving is shown now (or one that someone else saved since).
+  const isReplacedBodyGone =
+    work.replacedBody !== null && detail !== null && !isSameBody(detail.body, work.replacedBody);
+  useEffect(() => {
+    if (isReplacedBodyGone) updatePrWork(row.id, { replacedBody: null });
+  }, [isReplacedBodyGone, row.id]);
 
   // Draft is shown in the header's state pill, so the info section shows only the review state.
   const status = statusChips(item).filter((chip) => chip.key !== "draft");
@@ -571,6 +594,12 @@ export function DetailPanel({
                 {errorMessage(error)}
               </p>
             )}
+            {work.replacedBody !== null && !isReplacedBodyGone && !bodyEdit && (
+              <p className="picker-note" role="status">
+                Your description was saved, but it could not be read from GitHub afterwards. The one
+                from before may still be shown here for a while.
+              </p>
+            )}
             {!detail && !error && !bodyEdit && <PostSkeleton />}
             {(detail || bodyEdit || posted.length > 0) && (
               <div className="detail-thread-list">
@@ -584,6 +613,7 @@ export function DetailPanel({
                     isDescription
                     button={
                       detail &&
+                      isCurrent &&
                       canEditBody &&
                       !bodyEdit && (
                         <button

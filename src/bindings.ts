@@ -38,9 +38,9 @@ export const commands = {
 	/**
 	 *  Saves the body of an issue / PR, unless it was changed on GitHub since the user started editing it (`bodyChanged`).
 	 *  `owner` is the tab whose lists of this `kind` are then refetched until they show the change (notified via
-	 *  `section-updated`). Returns the body as saved.
+	 *  `section-updated`). Returns the body as saved, or `null` if it was saved but could not be read afterwards.
 	 */
-	updateBody: (owner: string, kind: ItemKind, id: string, edit: BodyEdit, options?: InvokeOptions) => typedError<ItemBody_Serialize, AppError>(__TAURI_INVOKE("update_body", { owner, kind, id, edit }, options)),
+	updateBody: (owner: string, kind: ItemKind, id: string, edit: BodyEdit, options?: InvokeOptions) => typedError<ItemBody_Serialize | null, AppError>(__TAURI_INVOKE("update_body", { owner, kind, id, edit }, options)),
 	/**
 	 *  Issues of the repository (`owner/name`) that the issue `id` can be closed as a duplicate of, open or closed: those whose
 	 *  titles have the words in `text` or that have it as their number, or the latest updated ones if it is blank.
@@ -164,6 +164,8 @@ export type BodyEdit = {
 	baseBody: string,
 	/**  `updatedAt` of the issue / PR as of `base_body`. */
 	baseUpdatedAt: string,
+	/**  Bodies sent earlier during this edit without learning whether they were saved. */
+	sentBodies: string[],
 };
 
 /**  Why an issue is closed. */

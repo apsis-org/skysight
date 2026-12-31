@@ -247,9 +247,10 @@ impl Awaited {
 
     /// What to wait for after saving the body of an issue / PR. `None` if there is nothing to wait for: it wasn't changed, or
     /// the list already shows it. `before` is as in `after`.
-    fn after_body(result: &Result<ItemBody, AppError>, before: String) -> Option<Self> {
+    fn after_body(result: &Result<Option<ItemBody>, AppError>, before: String) -> Option<Self> {
         let may_show_later = match result {
-            Ok(saved) => saved.updated_at > before,
+            Ok(Some(saved)) => saved.updated_at > before,
+            Ok(None) => true,
             Err(error) => error.may_have_changed_item(),
         };
         may_show_later.then_some(Awaited::UpdatedSince(before))
@@ -1224,7 +1225,7 @@ impl Engine {
         kind: ItemKind,
         id: String,
         edit: &BodyEdit,
-    ) -> Result<ItemBody, AppError> {
+    ) -> Result<Option<ItemBody>, AppError> {
         let gh_path = self.gh_path()?;
         let before = self.listed_update(&owner, kind, &id)?;
         let client = &self.client;
@@ -1800,16 +1801,17 @@ mod tests {
     #[test]
     fn waits_for_a_saved_body_only_if_the_lists_may_show_it_later() {
         let saved = |updated_at: &str| {
-            Ok(ItemBody {
+            Ok(Some(ItemBody {
                 body: "New".into(),
                 body_html: "<p>New</p>".into(),
                 updated_at: updated_at.into(),
-            })
+            }))
         };
         let awaited = |result| Awaited::after_body(&result, "2".into());
         let updated = Some(Awaited::UpdatedSince("2".into()));
         assert_eq!(awaited(saved("3")), updated);
         assert_eq!(awaited(saved("2")), None, "it had been saved already");
+        assert_eq!(awaited(Ok(None)), updated, "saved, but not read");
         assert_eq!(
             awaited(Err(AppError::OutcomeUnknown("timed out".into()))),
             updated

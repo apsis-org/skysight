@@ -3591,6 +3591,11 @@ kbd {
 }
 
 /* Connect the post avatars with a vertical line on the left (so the conversation can be followed top to bottom). */
+/* Above the conversation: the saved description could not be read. */
+.detail-thread > .picker-note {
+  margin-bottom: 12px;
+}
+
 .detail-thread-list {
   position: relative;
 }

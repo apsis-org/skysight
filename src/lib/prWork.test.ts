@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { getPrWork, isBodyChanged, startBodyEdit, subscribePrWork, updatePrWork } from "./prWork";
+import {
+  afterFailedSave,
+  getPrWork,
+  isBodyChanged,
+  startBodyEdit,
+  subscribePrWork,
+  updatePrWork,
+} from "./prWork";
 
 const body = (text: string) => ({ body: text, bodyHtml: "", updatedAt: "2026-12-01T00:00:00Z" });
 
@@ -23,6 +30,7 @@ describe("prWork", () => {
       sending: null,
       failure: { action: "comment", error },
       bodyFailure: null,
+      replacedBody: null,
     });
   });
 
@@ -60,6 +68,33 @@ describe("prWork", () => {
     updatePrWork("h", { sending: "close", failure: null });
     updatePrWork("h", { sending: null });
     expect(getPrWork("h")).toMatchObject({ failure: null, bodyFailure: error });
+  });
+
+  it("keeps the replaced body after editing ended", () => {
+    updatePrWork("i", { bodyEdit: startBodyEdit(body("Old")) });
+    // An empty body can be replaced too.
+    updatePrWork("i", { bodyEdit: null, replacedBody: "" });
+    expect(getPrWork("i").replacedBody).toBe("");
+    updatePrWork("i", { replacedBody: null });
+    expect(getPrWork("i")).toBe(getPrWork("never used"));
+  });
+});
+
+describe("afterFailedSave", () => {
+  it("keeps each body that may have been saved", () => {
+    const first = { ...startBodyEdit(body("Old")), draft: "First" };
+    const second = {
+      ...afterFailedSave(first, { kind: "outcomeUnknown", message: "timed out" }),
+      draft: "Second",
+    };
+    const failed = afterFailedSave(second, { kind: "unchanged", message: "Still the same" });
+    expect(failed).toEqual({ ...second, sent: ["First", "Second"] });
+  });
+
+  it("doesn't keep a body that was not saved", () => {
+    const edit = { ...startBodyEdit(body("Old")), draft: "New" };
+    expect(afterFailedSave(edit, { kind: "bodyChanged" })).toBe(edit);
+    expect(afterFailedSave(edit, { kind: "actionRefused", message: "No" })).toBe(edit);
   });
 });
 

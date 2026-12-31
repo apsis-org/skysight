@@ -10,6 +10,8 @@ export type BodyDraft = {
   draft: string;
   /** The body when editing started, or the one on GitHub that was chosen to be overwritten. */
   base: Pick<ItemBody, "body" | "updatedAt">;
+  /** Bodies sent without learning whether they were saved. Finding one of them on GitHub is no conflict. */
+  sent: readonly string[];
 };
 
 /** What is being done with an issue or a PR in the detail panel. */
@@ -24,6 +26,8 @@ export type PrWork = {
   failure: { action: ActionKind; error: AppError } | null;
   /** Why the body could not be saved. */
   bodyFailure: AppError | null;
+  /** The body from before it was saved, if the saved one could not be read. `null` once another one was read. */
+  replacedBody: string | null;
 };
 
 const NOTHING: PrWork = {
@@ -32,6 +36,7 @@ const NOTHING: PrWork = {
   sending: null,
   failure: null,
   bodyFailure: null,
+  replacedBody: null,
 };
 
 /**
@@ -52,7 +57,8 @@ export function updatePrWork(id: string, change: Partial<PrWork>): void {
     next.bodyEdit === null &&
     next.sending === null &&
     next.failure === null &&
-    next.bodyFailure === null
+    next.bodyFailure === null &&
+    next.replacedBody === null
   )
     works.delete(id);
   else works.set(id, next);
@@ -72,10 +78,22 @@ function withFieldBreaks(body: string): string {
 
 /** Start editing a body. */
 export function startBodyEdit({ body, updatedAt }: ItemBody): BodyDraft {
-  return { draft: withFieldBreaks(body), base: { body, updatedAt } };
+  return { draft: withFieldBreaks(body), base: { body, updatedAt }, sent: [] };
 }
 
-/** Whether there is something to save. White space at the end doesn't count, as when saving. */
+/** The edit after saving it failed. Keeps what was sent if it may have been saved anyway. */
+export function afterFailedSave(edit: BodyDraft, error: AppError): BodyDraft {
+  return error.kind === "outcomeUnknown" || error.kind === "unchanged"
+    ? { ...edit, sent: [...edit.sent, edit.draft] }
+    : edit;
+}
+
+/** Whether two bodies are the same, apart from line breaks and white space at the end, as when saving. */
+export function isSameBody(a: string, b: string): boolean {
+  return withFieldBreaks(a).trimEnd() === withFieldBreaks(b).trimEnd();
+}
+
+/** Whether there is something to save. */
 export function isBodyChanged({ draft, base }: BodyDraft): boolean {
-  return draft.trimEnd() !== withFieldBreaks(base.body).trimEnd();
+  return !isSameBody(draft, base.body);
 }
