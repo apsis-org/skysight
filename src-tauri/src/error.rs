@@ -32,19 +32,24 @@ pub enum AppError {
     /// Creating an issue was sent, but the reply doesn't tell whether it worked (connection lost, timeout, 5xx, unreadable).
     #[error("The issue may have been created: {0}")]
     MaybeCreated(String),
-    /// GitHub refused a comment, merge, close or reopen of an issue / PR, or could not be reached. Nothing was changed.
+    /// GitHub refused a comment, merge, close or reopen of an issue / PR, or an edit of its body, or could not be reached.
+    /// Nothing was changed.
     #[error("GitHub didn't accept the action: {0}")]
     ActionRefused(String),
     /// A comment was sent, but the reply doesn't tell whether it was posted.
     #[error("The comment may have been posted: {0}")]
     MaybeCommented(String),
-    /// A merge, close or reopen was sent, but neither the reply nor the state afterwards could be read.
+    /// A merge, close, reopen or edit of the body was sent, but neither the reply nor what was read afterwards tells whether
+    /// it was done.
     #[error("The action may have been carried out: {0}")]
     OutcomeUnknown(String),
-    /// A merge, close or reopen was sent without a clear reply, and the issue / PR didn't show the change when read
-    /// afterwards. GitHub may still be working on it.
+    /// A merge, close, reopen or edit of the body was sent without a clear reply, and the issue / PR didn't show the change
+    /// when read afterwards. GitHub may still be working on it.
     #[error("The change doesn't show: {0}")]
     Unchanged(String),
+    /// The body of an issue / PR was changed on GitHub since the user started editing it. Nothing was saved.
+    #[error("The body was changed on GitHub")]
+    BodyChanged,
     /// The token lacks the `project` scope, which changing projects needs (`read:project` is not enough).
     #[error("The token lacks the project scope")]
     MissingProjectScope,

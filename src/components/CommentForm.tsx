@@ -1,8 +1,8 @@
 import type { AppError } from "../bindings";
 import { errorMessage } from "../lib/errorMessage";
 import { focusDetail } from "../lib/focusTargets";
-import { type ActionKind, type CommentAction, commentAction } from "../lib/prActions";
-import { updatePrWork } from "../lib/prWork";
+import { type CommentAction, commentAction } from "../lib/prActions";
+import { type Sending, updatePrWork } from "../lib/prWork";
 import { MarkdownField } from "./MarkdownField";
 
 /** Field for commenting on the issue or PR in the detail panel, below the conversation. What is typed is kept per issue / PR (`prWork`). */
@@ -23,8 +23,8 @@ export function CommentForm({
   draft: string;
   /** Whether you can comment. The field is also shown without it if something was typed, so that it isn't lost. */
   allowed: boolean;
-  /** What is being sent for this issue / PR (including a merge, close or reopen). */
-  sending: ActionKind | null;
+  /** What is being sent for this issue / PR (including a merge, close or reopen, and the body). */
+  sending: Sending | null;
   /** Why the last comment failed. */
   error: AppError | null;
   onRun: (action: CommentAction) => Promise<void>;

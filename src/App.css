@@ -3424,7 +3424,8 @@ kbd {
   gap: 8px;
 }
 
-.comment-form .picker-button {
+.comment-form .picker-button,
+.body-form .picker-button {
   height: 30px;
   font-size: 13px;
 }
@@ -3540,7 +3541,8 @@ kbd {
 }
 
 .pr-actions .detail-error,
-.comment-form .detail-error {
+.comment-form .detail-error,
+.body-form .detail-error {
   margin: 0;
 }
 
@@ -3562,6 +3564,30 @@ kbd {
 .comment-form .detail-error {
   width: 100%;
   box-sizing: border-box;
+}
+
+/* Takes the place of the body while it is edited. */
+.body-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.body-form .new-issue-body {
+  box-sizing: border-box;
+  width: 100%;
+}
+
+.body-form .markdown-field .new-issue-body {
+  min-height: 240px;
+}
+
+.body-form-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 /* Connect the post avatars with a vertical line on the left (so the conversation can be followed top to bottom). */

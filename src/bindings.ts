@@ -36,6 +36,12 @@ export const commands = {
 	 */
 	runIssueAction: (owner: string, id: string, action: IssueAction, options?: InvokeOptions) => typedError<IssueActionResult_Serialize, AppError>(__TAURI_INVOKE("run_issue_action", { owner, id, action }, options)),
 	/**
+	 *  Saves the body of an issue / PR, unless it was changed on GitHub since the user started editing it (`bodyChanged`).
+	 *  `owner` is the tab whose lists of this `kind` are then refetched until they show the change (notified via
+	 *  `section-updated`). Returns the body as saved.
+	 */
+	updateBody: (owner: string, kind: ItemKind, id: string, edit: BodyEdit, options?: InvokeOptions) => typedError<ItemBody_Serialize, AppError>(__TAURI_INVOKE("update_body", { owner, kind, id, edit }, options)),
+	/**
 	 *  Issues of the repository (`owner/name`) that the issue `id` can be closed as a duplicate of, open or closed: those whose
 	 *  titles have the words in `text` or that have it as their number, or the latest updated ones if it is blank.
 	 */
@@ -124,23 +130,41 @@ export type AppError =
 { kind: "createIssue"; message: string } | 
 /**  Creating an issue was sent, but the reply doesn't tell whether it worked (connection lost, timeout, 5xx, unreadable). */
 { kind: "maybeCreated"; message: string } | 
-/**  GitHub refused a comment, merge, close or reopen of an issue / PR, or could not be reached. Nothing was changed. */
+/**
+ *  GitHub refused a comment, merge, close or reopen of an issue / PR, or an edit of its body, or could not be reached.
+ *  Nothing was changed.
+ */
 { kind: "actionRefused"; message: string } | 
 /**  A comment was sent, but the reply doesn't tell whether it was posted. */
 { kind: "maybeCommented"; message: string } | 
-/**  A merge, close or reopen was sent, but neither the reply nor the state afterwards could be read. */
+/**
+ *  A merge, close, reopen or edit of the body was sent, but neither the reply nor what was read afterwards tells whether
+ *  it was done.
+ */
 { kind: "outcomeUnknown"; message: string } | 
 /**
- *  A merge, close or reopen was sent without a clear reply, and the issue / PR didn't show the change when read
- *  afterwards. GitHub may still be working on it.
+ *  A merge, close, reopen or edit of the body was sent without a clear reply, and the issue / PR didn't show the change
+ *  when read afterwards. GitHub may still be working on it.
  */
 { kind: "unchanged"; message: string } | 
+/**  The body of an issue / PR was changed on GitHub since the user started editing it. Nothing was saved. */
+{ kind: "bodyChanged" } | 
 /**  The token lacks the `project` scope, which changing projects needs (`read:project` is not enough). */
 { kind: "missingProjectScope" } | 
 /**  Tried to open a URL that is not allowed. */
 { kind: "urlNotAllowed"; message: string } | 
 /**  Anything else. */
 { kind: "unexpected"; message: string };
+
+/**  A new body, and the one it replaces. */
+export type BodyEdit = {
+	/**  Markdown to save. */
+	body: string,
+	/**  The body when the user started editing, or the one the user chose to overwrite. */
+	baseBody: string,
+	/**  `updatedAt` of the issue / PR as of `base_body`. */
+	baseUpdatedAt: string,
+};
 
 /**  Why an issue is closed. */
 export type CloseReason = { kind: "completed" } | { kind: "notPlanned" } | { kind: "duplicate"; 
@@ -365,6 +389,7 @@ export type IssueStatus_Deserialize = {
 	canComment: boolean,
 	canClose: boolean,
 	canReopen: boolean,
+	canEditBody: boolean,
 };
 
 /**  Current state of an issue and what you can do with it. */
@@ -377,10 +402,32 @@ export type IssueStatus_Serialize = {
 	canComment: boolean,
 	canClose: boolean,
 	canReopen: boolean,
+	canEditBody: boolean,
 };
 
 /**  One list row (issue or PR). */
 export type Item = Item_Serialize | Item_Deserialize;
+
+/**  Body of an issue / PR, and when that was last updated. */
+export type ItemBody = ItemBody_Serialize | ItemBody_Deserialize;
+
+/**  Body of an issue / PR, and when that was last updated. */
+export type ItemBody_Deserialize = {
+	/**  Markdown. */
+	body: string,
+	/**  HTML rendered by GitHub from Markdown. */
+	bodyHTML: string,
+	updatedAt: string,
+};
+
+/**  Body of an issue / PR, and when that was last updated. */
+export type ItemBody_Serialize = {
+	/**  Markdown. */
+	body: string,
+	/**  HTML rendered by GitHub from Markdown. */
+	bodyHtml: string,
+	updatedAt: string,
+};
 
 /**  Issue / PR detail (shown in the detail panel). */
 export type ItemDetail = ItemDetail_Serialize | ItemDetail_Deserialize;
@@ -389,6 +436,10 @@ export type ItemDetail = ItemDetail_Serialize | ItemDetail_Deserialize;
 export type ItemDetail_Deserialize = {
 	/**  Body: HTML rendered by GitHub from Markdown (empty string if the body is empty). */
 	bodyHtml: string,
+	/**  Body as Markdown. */
+	body: string,
+	/**  When the issue / PR was last updated, as of this body. */
+	updatedAt: string,
 	/**  Conversation entries (oldest first): up to `DETAIL_COMMENTS` of the newest. Includes reviews for PRs. */
 	comments: Comment_Deserialize[],
 	/**  Total number of comments posted in the conversation tab (reviews not included). */
@@ -403,6 +454,10 @@ export type ItemDetail_Deserialize = {
 export type ItemDetail_Serialize = {
 	/**  Body: HTML rendered by GitHub from Markdown (empty string if the body is empty). */
 	bodyHtml: string,
+	/**  Body as Markdown. */
+	body: string,
+	/**  When the issue / PR was last updated, as of this body. */
+	updatedAt: string,
 	/**  Conversation entries (oldest first): up to `DETAIL_COMMENTS` of the newest. Includes reviews for PRs. */
 	comments: Comment_Serialize[],
 	/**  Total number of comments posted in the conversation tab (reviews not included). */
@@ -654,6 +709,7 @@ export type PrStatus_Deserialize = {
 	canMerge: boolean,
 	canClose: boolean,
 	canReopen: boolean,
+	canEditBody: boolean,
 };
 
 /**
@@ -682,6 +738,7 @@ export type PrStatus_Serialize = {
 	canMerge: boolean,
 	canClose: boolean,
 	canReopen: boolean,
+	canEditBody: boolean,
 };
 
 /**  A GitHub Projects project the issue belongs to (name only). */

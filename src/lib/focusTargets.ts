@@ -19,6 +19,11 @@ export function focusDetail(): boolean {
   return scroll !== null;
 }
 
+/** Focuses the field for editing the body in the detail panel. */
+export function focusBodyField(): void {
+  document.querySelector<HTMLElement>(".body-form textarea")?.focus({ preventScroll: true });
+}
+
 /** Whether focus is inside the detail panel. */
 export function isInDetail(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest(".detail") !== null;

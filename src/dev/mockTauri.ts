@@ -11,6 +11,7 @@ import { CONDITION_OPTIONS } from "../lib/repoPicker";
 import { viewFilterValues } from "../lib/views";
 import type {
   AppError,
+  BodyEdit,
   Comment_Serialize as Comment,
   Condition,
   CreatedIssue_Serialize as CreatedIssue,
@@ -24,6 +25,7 @@ import type {
   IssueActionResult_Serialize as IssueActionResult,
   IssueCandidate,
   IssueStatus_Serialize as IssueStatus,
+  ItemBody_Serialize as ItemBody,
   ItemDetail_Serialize as ItemDetail,
   Item_Serialize as Item,
   ItemKind,
@@ -720,7 +722,7 @@ const PR_STATUS: Record<string, Partial<PrStatus>> = {
   [`${ORG}/dock-web#1209`]: { mergeability: "blocked" },
   [`${ORG}/dock-web#1196`]: { mergeability: "behind" },
   // No write access, as in `item`.
-  [`${ORG}/infra#80`]: { canMerge: false, canClose: false },
+  [`${ORG}/infra#80`]: { canMerge: false, canClose: false, canEditBody: false },
 };
 /** Merging, closing, or reopening this PR ends without telling whether it was done. */
 const UNKNOWN_OUTCOME_PR = `${VIEWER}/ledger-cli#14`;
@@ -730,6 +732,10 @@ const PUSHED_PR = `${VIEWER}/ledger-cli#15`;
 const UNKNOWN_OUTCOME_COMMENT = "timeout";
 /** Closing or reopening this issue ends without telling whether it was done. */
 const UNKNOWN_OUTCOME_ISSUE = `${VIEWER}/ledger-cli#7`;
+/** Saving this as a body ends without telling whether it was saved. */
+const UNKNOWN_OUTCOME_BODY = "timeout";
+/** The body of this issue is changed by someone else before it is first saved here. */
+const CHANGED_ELSEWHERE_ISSUE = `${VIEWER}/ledger-cli#7`;
 /** Searching for this text fails. */
 const FAILING_SEARCH = "timeout";
 
@@ -737,6 +743,8 @@ const FAILING_SEARCH = "timeout";
 const changedItems = new Map<string, Item>();
 /** Comments posted here. */
 const posted = new Map<string, Comment[]>();
+/** Bodies changed here (Markdown). */
+const bodies = new Map<string, string>();
 
 function findItem(id: string): Item {
   const found =
@@ -746,11 +754,16 @@ function findItem(id: string): Item {
   return found;
 }
 
+function itemBody(id: string): ItemBody {
+  const { repository, number, updatedAt } = findItem(id);
+  const body = bodies.get(id) ?? `Description of ${repository}#${number}.`;
+  return { body, bodyHtml: body === "" ? "" : toHtml(body, repository), updatedAt };
+}
+
 function itemDetail(id: string): ItemDetail {
-  const target = findItem(id);
   const comments = posted.get(id) ?? [];
   return {
-    bodyHtml: `<p>Description of <strong>${target.repository}#${target.number}</strong>.</p>`,
+    ...itemBody(id),
     comments,
     commentCount: comments.length,
     reviewCount: 0,
@@ -758,9 +771,36 @@ function itemDetail(id: string): ItemDetail {
   };
 }
 
-/** Stands in for GitHub's rendering: only headings and `#123` are converted. */
+async function updateBody(
+  owner: string,
+  kind: ItemKind,
+  id: string,
+  edit: BodyEdit,
+): Promise<ItemBody> {
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  if (edit.body === UNKNOWN_OUTCOME_BODY) {
+    return fail({ kind: "outcomeUnknown", message: "operation timed out" });
+  }
+  if (id === CHANGED_ELSEWHERE_ISSUE && !bodies.has(id)) {
+    bodies.set(id, `${itemBody(id).body}\n\n## Notes\n\nAdded by someone else.`);
+    changeState(owner, kind, id, findItem(id).state);
+  }
+  const { body } = itemBody(id);
+  if (body !== edit.body) {
+    if (body !== edit.baseBody) return fail({ kind: "bodyChanged" });
+    bodies.set(id, edit.body);
+    changeState(owner, kind, id, findItem(id).state);
+  }
+  return itemBody(id);
+}
+
 async function renderMarkdown(text: string, repository: string | null): Promise<string> {
   await new Promise((resolve) => setTimeout(resolve, 400));
+  return toHtml(text, repository);
+}
+
+/** Stands in for GitHub's rendering: only headings and `#123` are converted. */
+function toHtml(text: string, repository: string | null): string {
   const blocks = text.split(/\n{2,}/).map((block) => {
     const heading = /^(#{1,6}) (.*)$/.exec(block);
     const element = document.createElement(heading ? `h${heading[1]?.length}` : "p");
@@ -790,6 +830,7 @@ function prStatus(id: string): PrStatus {
     canComment: true,
     canMerge: true,
     canClose: true,
+    canEditBody: true,
     ...PR_STATUS[id],
     canReopen: false,
   };
@@ -821,7 +862,7 @@ async function postComment(id: string, body: string): Promise<Comment> {
   return comment;
 }
 
-/** Changes an item's state. The lists show it only after a while, as with GitHub's search. */
+/** Changes an item's state, or only its updated time if it is in that state already. The lists show it only after a while, as with GitHub's search. */
 function changeState(owner: string, kind: ItemKind, id: string, state: string): void {
   changedItems.set(id, { ...findItem(id), state, updatedAt: ago(0) });
   setTimeout(() => {
@@ -866,6 +907,7 @@ function issueStatus(id: string): IssueStatus {
     canComment: true,
     canClose: canChange && state === "OPEN",
     canReopen: canChange && state === "CLOSED",
+    canEditBody: canChange,
   };
 }
 
@@ -976,6 +1018,13 @@ function handle(cmd: string, args: Args): unknown {
       return issueStatus(String(args?.id));
     case "run_issue_action":
       return runIssueAction(String(args?.owner), String(args?.id), args?.action as IssueAction);
+    case "update_body":
+      return updateBody(
+        String(args?.owner),
+        args?.kind as ItemKind,
+        String(args?.id),
+        args?.edit as BodyEdit,
+      );
     case "find_duplicate_candidates":
       return findDuplicateCandidates(
         String(args?.id),

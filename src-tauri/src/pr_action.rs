@@ -43,8 +43,8 @@ pub struct PrActionResult {
     pub comment: Option<Comment>,
 }
 
-/// Waits before each time the issue / PR is read again, when the reply doesn't tell whether its state changed.
-const CONFIRM_AFTER: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
+/// Waits before each time the issue / PR is read again, when the reply doesn't tell whether it changed.
+pub const CONFIRM_AFTER: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 
 /// Something to do with an issue or a PR.
 pub trait Action {
@@ -198,15 +198,22 @@ fn parse_done<S: ItemStatus>(body: &str) -> Result<Done<S>, AppError> {
                 .map(Comment::from),
         });
     }
-    Err(match response.errors.into_iter().next() {
+    Err(no_result_error(response.errors))
+}
+
+/// Why a reply has no result, given the errors in it.
+pub fn no_result_error(errors: Vec<GraphQlError>) -> AppError {
+    match errors.into_iter().next() {
         // Refusals have a type (e.g. `UNPROCESSABLE`). Failures inside GitHub, such as timeouts, don't.
         Some(error) if error.kind.is_some() => AppError::ActionRefused(error.message),
         Some(error) => AppError::OutcomeUnknown(error.message),
         None => AppError::OutcomeUnknown("The response has no result".into()),
-    })
+    }
 }
 
-fn action_error(error: SendError) -> AppError {
+/// Why sending a change got no usable response: GitHub refused it or wasn't reached (`ActionRefused`), or it may have been
+/// done anyway (`OutcomeUnknown`).
+pub fn action_error(error: SendError) -> AppError {
     match error {
         SendError::NotSent(message) => {
             AppError::ActionRefused(format!("Cannot connect to GitHub ({message})"))

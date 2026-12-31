@@ -37,7 +37,7 @@ export function sanitizeHtml(html: string): string {
       element.referrerPolicy = "no-referrer";
       element.loading = "lazy";
     }
-    // Task list checkboxes are display-only (this view never writes back to GitHub).
+    // Task list checkboxes are display-only: ticking one here would not change the body on GitHub.
     if (element instanceof HTMLInputElement) element.disabled = true;
   }
   return doc.body.innerHTML;

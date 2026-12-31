@@ -19,6 +19,14 @@ describe("errorMessage", () => {
   });
 });
 
+describe("errorMessage for a body changed on GitHub", () => {
+  it("tells that nothing was saved", () => {
+    const message = errorMessage({ kind: "bodyChanged" });
+    expect(message).toContain("changed on GitHub");
+    expect(message).toContain("not saved");
+  });
+});
+
 describe("errorMessage for a change that doesn't show", () => {
   it("doesn't call it refused", () => {
     const message = errorMessage({ kind: "unchanged", message: "The PR is still open." });

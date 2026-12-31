@@ -989,21 +989,22 @@ const DETAIL_THREADS: u32 = 50;
 /// Number of comments fetched per review thread (oldest first, so the comment that started it is always included).
 const DETAIL_THREAD_COMMENTS: u32 = 30;
 
-/// Body and conversation of an issue / PR. Every body is the HTML GitHub renders from Markdown.
+/// Body and conversation of an issue / PR. Every body is the HTML GitHub renders from Markdown; that of the issue / PR itself
+/// is also fetched as Markdown, for editing.
 /// For PRs, reviews (approve / request changes / comment) and the inline review threads are fetched too:
 /// `comments` alone returns only comments posted directly in the conversation tab.
 const DETAIL_QUERY: &str = r"
 query ($id: ID!, $comments: Int!, $threads: Int!, $threadComments: Int!) {
   node(id: $id) {
     ... on Issue {
-      bodyHTML
+      body bodyHTML updatedAt
       comments(last: $comments) {
         totalCount
         nodes { author { login avatarUrl(size: 40) } bodyHTML createdAt url }
       }
     }
     ... on PullRequest {
-      bodyHTML
+      body bodyHTML updatedAt
       commentTotal: comments { totalCount }
       timelineItems(last: $comments, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW]) {
         filteredCount
@@ -1081,6 +1082,10 @@ pub struct ReviewComment {
 pub struct ItemDetail {
     /// Body: HTML rendered by GitHub from Markdown (empty string if the body is empty).
     pub body_html: String,
+    /// Body as Markdown.
+    pub body: String,
+    /// When the issue / PR was last updated, as of this body.
+    pub updated_at: String,
     /// Conversation entries (oldest first): up to `DETAIL_COMMENTS` of the newest. Includes reviews for PRs.
     pub comments: Vec<Comment>,
     /// Total number of comments posted in the conversation tab (reviews not included).
@@ -1099,8 +1104,10 @@ struct DetailData {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DetailNode {
+    body: Option<String>,
     #[serde(rename = "bodyHTML")]
     body_html: Option<String>,
+    updated_at: Option<String>,
     /// Issues only.
     comments: Option<CommentConnection>,
     /// PRs only.
@@ -1205,10 +1212,24 @@ fn fetched(len: usize) -> u32 {
     u32::try_from(len).unwrap_or(u32::MAX)
 }
 
-fn issue_detail(body_html: String, comments: Option<CommentConnection>) -> ItemDetail {
+/// Body of an issue / PR, and when that was last updated.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemBody {
+    /// Markdown.
+    pub body: String,
+    /// HTML rendered by GitHub from Markdown.
+    #[serde(rename(deserialize = "bodyHTML"))]
+    pub body_html: String,
+    pub updated_at: String,
+}
+
+fn issue_detail(body: ItemBody, comments: Option<CommentConnection>) -> ItemDetail {
     let (comment_count, nodes) = comments.map_or((0, Vec::new()), |c| (c.total_count, c.nodes));
     ItemDetail {
-        body_html,
+        body_html: body.body_html,
+        body: body.body,
+        updated_at: body.updated_at,
         omitted_count: comment_count.saturating_sub(fetched(nodes.len())),
         comments: nodes.into_iter().flatten().map(Comment::from).collect(),
         comment_count,
@@ -1220,7 +1241,7 @@ fn issue_detail(body_html: String, comments: Option<CommentConnection>) -> ItemD
 /// Replying to a thread creates a review of its own, which the timeline leaves out, so threads are matched
 /// to the first of their comments whose review is among the fetched reviews.
 fn pr_detail(
-    body_html: String,
+    body: ItemBody,
     comment_total: Option<Count>,
     timeline: TimelineConnection,
     review_threads: Option<Connection<ThreadNode>>,
@@ -1302,7 +1323,9 @@ fn pr_detail(
 
     let comment_count = comment_total.map_or(0, |c| c.total_count);
     ItemDetail {
-        body_html,
+        body_html: body.body_html,
+        body: body.body,
+        updated_at: body.updated_at,
         comments,
         comment_count,
         review_count: timeline.filtered_count.saturating_sub(comment_count),
@@ -1318,12 +1341,14 @@ fn parse_detail(body: &str) -> Result<ItemDetail, AppError> {
     response.into_data(|data| {
         // Nodes other than issues / PRs have none of the fields (no `bodyHTML`).
         let node = data.node?;
-        let body_html = node.body_html?;
+        let body = ItemBody {
+            body: node.body?,
+            body_html: node.body_html?,
+            updated_at: node.updated_at?,
+        };
         Some(match node.timeline_items {
-            Some(timeline) => {
-                pr_detail(body_html, node.comment_total, timeline, node.review_threads)
-            }
-            None => issue_detail(body_html, node.comments),
+            Some(timeline) => pr_detail(body, node.comment_total, timeline, node.review_threads),
+            None => issue_detail(body, node.comments),
         })
     })
 }
@@ -1426,13 +1451,14 @@ pub struct PrStatus {
     pub can_merge: bool,
     pub can_close: bool,
     pub can_reopen: bool,
+    pub can_edit_body: bool,
 }
 
 /// Fields of a `PullRequest` that `PrStatusNode` reads.
 const PR_STATUS_FIELDS: &str = r"
 state isDraft locked updatedAt headRefOid reviewDecision
 mergeable mergeStateStatus isMergeQueueEnabled isInMergeQueue
-viewerCanClose viewerCanReopen
+viewerCanClose viewerCanReopen viewerCanUpdate
 statusCheckRollup { state }
 repository {
   isArchived viewerPermission
@@ -1455,6 +1481,7 @@ pub struct PrStatusNode {
     is_in_merge_queue: bool,
     viewer_can_close: bool,
     viewer_can_reopen: bool,
+    viewer_can_update: bool,
     status_check_rollup: Option<StatusCheckRollup>,
     repository: MergeSettings,
 }
@@ -1524,6 +1551,7 @@ impl From<PrStatusNode> for PrStatus {
             // GitHub also returns `true` for PRs that are already closed or merged.
             can_close: writable && is_open && node.viewer_can_close,
             can_reopen: writable && node.state == "CLOSED" && node.viewer_can_reopen,
+            can_edit_body: writable && node.viewer_can_update,
             state: node.state,
             is_draft: node.is_draft,
             updated_at: node.updated_at,
@@ -1611,6 +1639,7 @@ pub struct IssueStatus {
     pub can_comment: bool,
     pub can_close: bool,
     pub can_reopen: bool,
+    pub can_edit_body: bool,
 }
 
 #[derive(Deserialize)]
@@ -1622,6 +1651,7 @@ pub struct IssueStatusNode {
     updated_at: String,
     viewer_can_close: bool,
     viewer_can_reopen: bool,
+    viewer_can_update: bool,
     repository: RepoAccess,
 }
 
@@ -1633,6 +1663,7 @@ impl From<IssueStatusNode> for IssueStatus {
             // GitHub returns `true` whether the issue is open or closed.
             can_close: writable && node.state == "OPEN" && node.viewer_can_close,
             can_reopen: writable && node.state == "CLOSED" && node.viewer_can_reopen,
+            can_edit_body: writable && node.viewer_can_update,
             state: node.state,
             state_reason: node.state_reason,
             updated_at: node.updated_at,
@@ -1645,7 +1676,7 @@ impl ItemStatus for IssueStatus {
     const NOUN: &'static str = "issue";
     const TYPE: &'static str = "Issue";
     const FIELDS: &'static str = r"
-state stateReason locked updatedAt viewerCanClose viewerCanReopen
+state stateReason locked updatedAt viewerCanClose viewerCanReopen viewerCanUpdate
 repository { isArchived viewerPermission }
 ";
     type Node = IssueStatusNode;
@@ -1824,6 +1855,7 @@ pub mod tests {
             "isInMergeQueue": false,
             "viewerCanClose": true,
             "viewerCanReopen": false,
+            "viewerCanUpdate": true,
             "statusCheckRollup": { "state": "SUCCESS" },
             "repository": {
                 "isArchived": false,
@@ -1860,6 +1892,7 @@ pub mod tests {
             "updatedAt": "2026-12-01T00:00:00Z",
             "viewerCanClose": true,
             "viewerCanReopen": true,
+            "viewerCanUpdate": true,
             "repository": { "isArchived": false, "viewerPermission": "WRITE" },
         });
         for (key, value) in changes.as_object().unwrap() {
@@ -1891,6 +1924,24 @@ pub mod tests {
         for state in ["OPEN", "CLOSED"] {
             let archived = json!({ "state": state, "repository": access("ADMIN", true) });
             assert_eq!(offered(archived), (false, false, false));
+        }
+    }
+
+    #[test]
+    fn the_body_can_be_edited_only_with_permission() {
+        use serde_json::json;
+        let on_issue = |changes| {
+            let body = json!({ "data": { "node": issue_node(changes) } }).to_string();
+            parse_status::<IssueStatus>(&body).unwrap().can_edit_body
+        };
+        let on_pr = |changes| status(changes).can_edit_body;
+        for can_edit in [&on_issue as &dyn Fn(serde_json::Value) -> bool, &on_pr] {
+            assert!(can_edit(json!({})));
+            assert!(can_edit(json!({ "state": "CLOSED" })));
+            assert!(!can_edit(json!({ "viewerCanUpdate": false })));
+            // Archived repositories are read-only, whatever the permission.
+            let archived = json!({ "isArchived": true, "viewerPermission": "ADMIN" });
+            assert!(!can_edit(json!({ "repository": archived })));
         }
     }
 
@@ -2042,6 +2093,7 @@ pub mod tests {
                 can_merge: true,
                 can_close: true,
                 can_reopen: false,
+                can_edit_body: true,
             }
         );
         assert_eq!(
@@ -2541,9 +2593,11 @@ pub mod tests {
     }
     #[test]
     fn parses_item_detail() {
-        let body = r#"{"data":{"node":{"bodyHTML":"<p>Hi</p>","comments":{"totalCount":31,"nodes":[{"author":{"login":"a","avatarUrl":"https://avatars.githubusercontent.com/u/1"},"bodyHTML":"<p>c</p>","createdAt":"2026-12-01T00:00:00Z","url":"https://github.com/o/r/issues/1#issuecomment-1"},null,{"author":null,"bodyHTML":"","createdAt":"2026-12-02T00:00:00Z","url":"https://github.com/o/r/issues/1#issuecomment-2"}]}}}}"#;
+        let body = r#"{"data":{"node":{"body":"Hi","bodyHTML":"<p>Hi</p>","updatedAt":"2026-12-03T00:00:00Z","comments":{"totalCount":31,"nodes":[{"author":{"login":"a","avatarUrl":"https://avatars.githubusercontent.com/u/1"},"bodyHTML":"<p>c</p>","createdAt":"2026-12-01T00:00:00Z","url":"https://github.com/o/r/issues/1#issuecomment-1"},null,{"author":null,"bodyHTML":"","createdAt":"2026-12-02T00:00:00Z","url":"https://github.com/o/r/issues/1#issuecomment-2"}]}}}}"#;
         let detail = parse_detail(body).unwrap();
         assert_eq!(detail.body_html, "<p>Hi</p>");
+        assert_eq!(detail.body, "Hi");
+        assert_eq!(detail.updated_at, "2026-12-03T00:00:00Z");
         assert_eq!(detail.comment_count, 31);
         assert_eq!(detail.review_count, 0);
         // 3 nodes were fetched (one of them null), so 28 earlier ones are not shown.
@@ -2565,7 +2619,7 @@ pub mod tests {
         };
         let body = format!(
             r#"{{"data":{{"node":{{
-              "bodyHTML":"<p>PR</p>",
+              "body":"PR","bodyHTML":"<p>PR</p>","updatedAt":"2026-12-06T00:00:00Z",
               "commentTotal":{{"totalCount":1}},
               "timelineItems":{{"filteredCount":6,"nodes":[
                 {{"__typename":"PullRequestReview","id":"R1","author":{bot},"bodyHTML":"<p>Overview</p>","state":"COMMENTED","submittedAt":"2026-12-01T00:00:01Z","createdAt":"2026-12-01T00:00:00Z","url":"r1"}},
@@ -2594,6 +2648,8 @@ pub mod tests {
         );
         let detail = parse_detail(&body).unwrap();
         assert_eq!(detail.body_html, "<p>PR</p>");
+        assert_eq!(detail.body, "PR");
+        assert_eq!(detail.updated_at, "2026-12-06T00:00:00Z");
         assert_eq!(detail.comment_count, 1);
         assert_eq!(detail.review_count, 5);
         assert_eq!(detail.omitted_count, 0);
@@ -2630,7 +2686,7 @@ pub mod tests {
 
     #[test]
     fn counts_pr_entries_not_fetched() {
-        let body = r#"{"data":{"node":{"bodyHTML":"","commentTotal":{"totalCount":40},"timelineItems":{"filteredCount":45,"nodes":[{"__typename":"IssueComment","author":null,"bodyHTML":"<p>c</p>","createdAt":"2026-12-01T00:00:00Z","url":"c"}]},"reviewThreads":{"nodes":[]}}}}"#;
+        let body = r#"{"data":{"node":{"body":"","bodyHTML":"","updatedAt":"2026-12-01T00:00:00Z","commentTotal":{"totalCount":40},"timelineItems":{"filteredCount":45,"nodes":[{"__typename":"IssueComment","author":null,"bodyHTML":"<p>c</p>","createdAt":"2026-12-01T00:00:00Z","url":"c"}]},"reviewThreads":{"nodes":[]}}}}"#;
         let detail = parse_detail(body).unwrap();
         assert_eq!(detail.comment_count, 40);
         assert_eq!(detail.review_count, 5);

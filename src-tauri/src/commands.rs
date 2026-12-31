@@ -5,12 +5,15 @@ use std::sync::Arc;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
+use crate::body_edit::BodyEdit;
 use crate::cache::SectionId;
 use crate::config::{Selection, View};
 use crate::create::{CreatedIssue, NewIssue};
 use crate::edit::{Delta, EditChoice, EditField, EditTarget};
 use crate::error::AppError;
-use crate::github::{IssueCandidate, IssueStatus, ItemDetail, ItemKind, PrStatus, RepoInfo};
+use crate::github::{
+    IssueCandidate, IssueStatus, ItemBody, ItemDetail, ItemKind, PrStatus, RepoInfo,
+};
 use crate::issue_action::{IssueAction, IssueActionResult};
 use crate::poller::{Engine, SectionData, SectionSummary, Status};
 use crate::pr_action::{PrAction, PrActionResult};
@@ -130,6 +133,22 @@ pub async fn run_issue_action(
 ) -> Result<IssueActionResult, AppError> {
     let done = engine.run_action(&app, owner, id, &action).await?;
     Ok(done.into())
+}
+
+/// Saves the body of an issue / PR, unless it was changed on GitHub since the user started editing it (`bodyChanged`).
+/// `owner` is the tab whose lists of this `kind` are then refetched until they show the change (notified via
+/// `section-updated`). Returns the body as saved.
+#[tauri::command]
+#[specta::specta]
+pub async fn update_body(
+    app: AppHandle,
+    engine: EngineState<'_>,
+    owner: SectionId,
+    kind: ItemKind,
+    id: String,
+    edit: BodyEdit,
+) -> Result<ItemBody, AppError> {
+    engine.update_body(&app, owner, kind, id, &edit).await
 }
 
 /// Issues of the repository (`owner/name`) that the issue `id` can be closed as a duplicate of, open or closed: those whose

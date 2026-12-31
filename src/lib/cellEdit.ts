@@ -283,7 +283,8 @@ export function editFailure(error: AppError, field: EditField, reference: string
   if (
     error.kind === "ghNotFound" ||
     error.kind === "notLoggedIn" ||
-    error.kind === "missingProjectScope"
+    error.kind === "missingProjectScope" ||
+    error.kind === "bodyChanged"
   )
     return error;
   return {

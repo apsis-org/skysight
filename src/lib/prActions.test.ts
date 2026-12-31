@@ -28,6 +28,7 @@ const status = (rest: Partial<PrStatus> = {}): PrStatus => ({
   canMerge: true,
   canClose: true,
   canReopen: false,
+  canEditBody: true,
   ...rest,
 });
 
@@ -38,6 +39,7 @@ const issueStatus = (rest: Partial<IssueStatus> = {}): IssueStatus => ({
   canComment: true,
   canClose: false,
   canReopen: true,
+  canEditBody: true,
   ...rest,
 });
 

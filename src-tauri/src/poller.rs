@@ -15,13 +15,14 @@ use tauri_specta::Event;
 use tokio::sync::Notify;
 
 use crate::auth::{self, TokenStore};
+use crate::body_edit::{self, BodyEdit};
 use crate::cache::{Cache, SectionId, StoredSearch};
 use crate::config::{self, Config, OwnerConfig, QuerySpec, Selection, View};
 use crate::create::{self, CreatedIssue, Creation, NewIssue};
 use crate::edit::{self, Delta, EditChoice, EditField, EditKey, EditTarget, Outgoing};
 use crate::error::AppError;
 use crate::github::{
-    self, IssueCandidate, Item, ItemDetail, ItemKind, ItemStatus, RateLimit, RepoInfo,
+    self, IssueCandidate, Item, ItemBody, ItemDetail, ItemKind, ItemStatus, RateLimit, RepoInfo,
     SearchOutcome, Viewer,
 };
 use crate::pr_action::{self, Action, Done};
@@ -244,8 +245,19 @@ impl Awaited {
         }
     }
 
-    /// What to wait for when this replaces a wait for an earlier change to the same item. A comment doesn't change whether
-    /// a list has the item, so the lists still have to catch up with it being created, merged, closed or reopened just before.
+    /// What to wait for after saving the body of an issue / PR. `None` if there is nothing to wait for: it wasn't changed, or
+    /// the list already shows it. `before` is as in `after`.
+    fn after_body(result: &Result<ItemBody, AppError>, before: String) -> Option<Self> {
+        let may_show_later = match result {
+            Ok(saved) => saved.updated_at > before,
+            Err(error) => error.may_have_changed_item(),
+        };
+        may_show_later.then_some(Awaited::UpdatedSince(before))
+    }
+
+    /// What to wait for when this replaces a wait for an earlier change to the same item. A comment or an edit of the body
+    /// doesn't change whether a list has the item, so the lists still have to catch up with it being created, merged, closed
+    /// or reopened just before.
     fn replacing(self, earlier: &Awaited) -> Self {
         match (self, earlier) {
             (Awaited::UpdatedSince(_), Awaited::Gone) => Awaited::Gone,
@@ -461,7 +473,8 @@ pub struct Engine {
     fetch_locks: Mutex<HashMap<String, FetchLock>>,
     /// Locks so changes to the same field of the same item are sent one at a time.
     edit_locks: Mutex<HashMap<EditKey, FetchLock>>,
-    /// Held for reading while an issue is being created or an action on an issue / PR sent, so quitting can wait for it.
+    /// Held for reading while an issue is being created, or an action on an issue / PR or its body is being sent, so quitting
+    /// can wait for it.
     sending: tokio::sync::RwLock<()>,
     /// Refetches waiting for a change to show up in the lists.
     refetches: Mutex<Refetches>,
@@ -1154,6 +1167,16 @@ impl Engine {
         .await
     }
 
+    /// When an issue / PR was last updated, according to the lists of its kind in `owner`'s tab. Empty if none has it.
+    fn listed_update(&self, owner: &str, kind: ItemKind, id: &str) -> Result<String, AppError> {
+        let searches = self.read_config(|state| kind_searches(&state.config, owner, kind))?;
+        Ok(found_by(&self.cache, &searches, id)
+            .into_iter()
+            .filter_map(|(_, item)| item.map(|i| i.updated_at))
+            .max()
+            .unwrap_or_default())
+    }
+
     /// Carries out an action on an issue / PR, then refetches the lists of its kind in `owner`'s tab in the background until
     /// they show it. Also if it failed but may have been done anyway.
     pub async fn run_action<A: Action>(
@@ -1164,17 +1187,8 @@ impl Engine {
         action: &A,
     ) -> Result<Done<A::Status>, AppError> {
         let kind = A::Status::KIND;
-        let (gh_path, searches) = self.read_config(|state| {
-            (
-                state.config.gh_path.clone(),
-                kind_searches(&state.config, &owner, kind),
-            )
-        })?;
-        let before = found_by(&self.cache, &searches, &id)
-            .into_iter()
-            .filter_map(|(_, item)| item.map(|i| i.updated_at))
-            .max()
-            .unwrap_or_default();
+        let gh_path = self.gh_path()?;
+        let before = self.listed_update(&owner, kind, &id)?;
         let client = &self.client;
         let sending = self.sending.read().await;
         let result = pr_action::run(
@@ -1196,6 +1210,37 @@ impl Engine {
             .is_none_or(AppError::may_have_changed_item)
         {
             let awaited = Awaited::after(action, before);
+            self.refetch_until(app, owner, kind, id, awaited);
+        }
+        result
+    }
+
+    /// Saves the body of an issue / PR, then refetches the lists of its kind in `owner`'s tab in the background until they
+    /// show it. Also if it failed but may have been saved anyway.
+    pub async fn update_body(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        owner: SectionId,
+        kind: ItemKind,
+        id: String,
+        edit: &BodyEdit,
+    ) -> Result<ItemBody, AppError> {
+        let gh_path = self.gh_path()?;
+        let before = self.listed_update(&owner, kind, &id)?;
+        let client = &self.client;
+        let sending = self.sending.read().await;
+        let result = body_edit::save(
+            &id,
+            kind,
+            edit,
+            || self.token(gh_path.clone()),
+            || self.tokens.invalidate(),
+            |token, body| async move { github::try_send(client, &token, &body).await },
+            tokio::time::sleep,
+        )
+        .await;
+        drop(sending);
+        if let Some(awaited) = Awaited::after_body(&result, before) {
             self.refetch_until(app, owner, kind, id, awaited);
         }
         result
@@ -1349,7 +1394,8 @@ impl Engine {
         }
     }
 
-    /// Sends what hasn't been sent yet and finishes creating an issue or changing a PR before the app quits, waiting up to `QUIT_TIMEOUT`.
+    /// Sends what hasn't been sent yet and finishes creating an issue or changing an issue / PR before the app
+    /// quits, waiting up to `QUIT_TIMEOUT`.
     pub fn finish_edits(&self, app: &AppHandle) {
         self.quitting.store(true, Ordering::Relaxed);
         let unfinished = self
@@ -1749,6 +1795,27 @@ mod tests {
         refetches.finish("pr", closed);
         let updated = Awaited::after(&comment, "3".into());
         assert_eq!(refetches.start("pr", updated.clone()).1, updated);
+    }
+
+    #[test]
+    fn waits_for_a_saved_body_only_if_the_lists_may_show_it_later() {
+        let saved = |updated_at: &str| {
+            Ok(ItemBody {
+                body: "New".into(),
+                body_html: "<p>New</p>".into(),
+                updated_at: updated_at.into(),
+            })
+        };
+        let awaited = |result| Awaited::after_body(&result, "2".into());
+        let updated = Some(Awaited::UpdatedSince("2".into()));
+        assert_eq!(awaited(saved("3")), updated);
+        assert_eq!(awaited(saved("2")), None, "it had been saved already");
+        assert_eq!(
+            awaited(Err(AppError::OutcomeUnknown("timed out".into()))),
+            updated
+        );
+        assert_eq!(awaited(Err(AppError::BodyChanged)), None);
+        assert_eq!(awaited(Err(AppError::ActionRefused("No".into()))), None);
     }
 
     #[test]

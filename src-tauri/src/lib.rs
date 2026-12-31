@@ -1,4 +1,5 @@
 mod auth;
+mod body_edit;
 mod cache;
 mod commands;
 mod config;
@@ -37,6 +38,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::run_pr_action,
             commands::get_issue_status,
             commands::run_issue_action,
+            commands::update_body,
             commands::find_duplicate_candidates,
             commands::set_up_owner,
             commands::save_view,

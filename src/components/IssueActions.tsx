@@ -9,7 +9,7 @@ import type {
 import { useConfirmation } from "../hooks/useConfirmation";
 import { errorMessage } from "../lib/errorMessage";
 import { CLOSE_REASON_LABEL, closeReason } from "../lib/issueActions";
-import type { ActionKind } from "../lib/prActions";
+import type { Sending } from "../lib/prWork";
 import { IssueField } from "./IssueField";
 import { StatusLoadError } from "./PrActions";
 
@@ -34,8 +34,8 @@ export function IssueActions({
   status: IssueStatus | null;
   /** Why the status could not be read. */
   loadError: AppError | null;
-  /** What is being sent for this issue (including a comment). */
-  sending: ActionKind | null;
+  /** What is being sent for this issue (including a comment or the body). */
+  sending: Sending | null;
   /** Why the last close or reopen failed. */
   error: AppError | null;
   onRun: (action: IssueAction) => Promise<void>;
