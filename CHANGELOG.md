@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.5.0](https://github.com/apsis-org/skysight/compare/v1.4.1...v1.5.0) (2026-12-31)
+
+
+### Features
+
+* Edit the body of issues and PRs in the details ([4c0e2be](https://github.com/apsis-org/skysight/commit/4c0e2beb94339d75d26c8816137ccebfcd4ef576))
+* Open the cell editor right away and step through rows with Next ([52a4043](https://github.com/apsis-org/skysight/commit/52a404360380ebba3b7a0cefb1116a17f4f6b640))
+* Show a created issue in the list right away ([a9f2f11](https://github.com/apsis-org/skysight/commit/a9f2f1137360d775eb2e50453975e8ef5319401e))
+
+
+### Bug Fixes
+
+* Avoid false conflicts and accidental overwrites when saving a body ([a8466a3](https://github.com/apsis-org/skysight/commit/a8466a393178f5ec77e82c3d2cb37c048f3ea062))
+* Close the cell editor when a row is Control+clicked ([a0335b9](https://github.com/apsis-org/skysight/commit/a0335b9f66bfe011d603f1f87b63839679053d30))
+* Explain refused changes and keep errors of failed edits ([4e18849](https://github.com/apsis-org/skysight/commit/4e188491b7b34994cdd3b820571aee2fa14a7387))
+* Keep created issues in the list in step with later changes ([8a3863f](https://github.com/apsis-org/skysight/commit/8a3863ff5888828f3c0a6a4921829666117c702b))
+* Keep the selected tab in view when tabs are added before it ([12ba0e1](https://github.com/apsis-org/skysight/commit/12ba0e1d60d6b333c80d7e12a9521a2a4581a30b))
+* Read saved per-tab settings regardless of the owner's case ([f2fcd05](https://github.com/apsis-org/skysight/commit/f2fcd05ae99aa2d71b824960c45d950b5fdfa6df))
+* Restore the last selected tab and Issues / PRs after a reload ([633e092](https://github.com/apsis-org/skysight/commit/633e0927b5a5976e5efc66f631826e91e8a58f35))
+
 ## [1.4.1](https://github.com/apsis-org/skysight/compare/v1.4.0...v1.4.1) (2026-12-31)
 
 
