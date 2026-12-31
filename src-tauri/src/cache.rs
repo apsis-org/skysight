@@ -28,7 +28,8 @@ pub struct StoredSearch {
 }
 
 /// The parts of a row used to detect changes. Labels, assignees and projects are included because changing projects
-/// doesn't change `updatedAt`, and because changes made in the app are shown before `updatedAt` changes.
+/// doesn't change `updatedAt`, and because changes made in the app are shown before `updatedAt` changes. Checks are
+/// included because they finish without changing `updatedAt`.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Fingerprint<'a> {
     id: &'a str,
@@ -36,6 +37,7 @@ struct Fingerprint<'a> {
     labels: Vec<&'a str>,
     assignees: Vec<&'a str>,
     projects: Vec<&'a str>,
+    checks: Option<&'a str>,
 }
 
 fn fingerprint(items: &[Item]) -> Vec<Fingerprint<'_>> {
@@ -52,6 +54,7 @@ fn fingerprint(items: &[Item]) -> Vec<Fingerprint<'_>> {
             labels: sorted(i.labels.iter().map(|l| l.name.as_str())),
             assignees: sorted(i.assignees.iter().map(|p| p.login.as_str())),
             projects: sorted(i.projects.iter().map(|p| p.url.as_str())),
+            checks: i.checks.as_deref(),
         })
         .collect();
     rows.sort_unstable();
@@ -85,6 +88,8 @@ struct CreatedRow {
     queries: HashSet<String>,
     /// UNIX time in milliseconds.
     created_at: f64,
+    /// Closed since. Not shown, but kept in case it is reopened before the search finds it.
+    closed: bool,
 }
 
 #[derive(Default)]
@@ -108,7 +113,11 @@ impl Contents {
         let missing: Vec<&Item> = self
             .created
             .iter()
-            .filter(|c| c.queries.contains(query) && edit::may_miss(stored.result_at, c.created_at))
+            .filter(|c| {
+                !c.closed
+                    && c.queries.contains(query)
+                    && edit::may_miss(stored.result_at, c.created_at)
+            })
             .map(|c| &c.item)
             .filter(|item| result.items.iter().all(|i| i.id != item.id))
             .collect();
@@ -155,31 +164,52 @@ impl Cache {
     }
 
     /// Shows an issue created at `created_at` (UNIX time in milliseconds) in the results of `queries` until they have it.
+    /// It is remembered even if there are none, since views added later may have it.
     /// Returns `true` if there is a change to notify the frontend of.
     pub fn add_created(&self, item: Item, queries: HashSet<String>, created_at: f64) -> bool {
-        if queries.is_empty() {
-            return false;
-        }
         let Ok(mut contents) = self.contents.lock() else {
             return false;
         };
+        let is_shown = !queries.is_empty();
         contents.created.push(CreatedRow {
             item,
             queries,
             created_at,
+            closed: false,
         });
-        true
+        is_shown
     }
 
-    /// Stops showing an issue created in the app where the search hasn't found it (when it was closed).
-    /// Returns `true` if there is a change to notify the frontend of.
-    pub fn remove_created(&self, item_id: &str) -> bool {
+    /// Updates which searches will find each issue created in the app (after the views were changed).
+    pub fn update_created_queries(&self, queries: impl Fn(&Item) -> HashSet<String>) {
+        if let Ok(mut contents) = self.contents.lock() {
+            for created in &mut contents.created {
+                created.queries = queries(&created.item);
+            }
+        }
+    }
+
+    /// Whether an issue created in the app is open as far as known here. `None` if it isn't one, or no longer remembered.
+    pub fn is_created_open(&self, item_id: &str) -> Option<bool> {
+        let contents = self.contents.lock().ok()?;
+        let created = contents.created.iter().find(|c| c.item.id == item_id)?;
+        Some(!created.closed)
+    }
+
+    /// Stops showing an issue created in the app where the search hasn't found it when it was closed, and shows it again
+    /// when it was reopened. Returns `true` if there is a change to notify the frontend of.
+    pub fn set_created_open(&self, item_id: &str, open: bool) -> bool {
         let Ok(mut contents) = self.contents.lock() else {
             return false;
         };
-        let before = contents.created.len();
-        contents.created.retain(|c| c.item.id != item_id);
-        contents.created.len() < before
+        let mut changed = false;
+        for created in &mut contents.created {
+            if created.item.id == item_id && created.closed == open {
+                created.closed = !open;
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Lays the changes made in the app over the choices read at `read_at`.
@@ -360,6 +390,19 @@ pub mod tests {
     }
 
     #[test]
+    fn detects_changed_checks() {
+        let with_checks = |checks: Option<&str>| {
+            let mut a = item("a", "1");
+            a.checks = checks.map(Into::into);
+            data(vec![a])
+        };
+        let old = with_checks(Some("PENDING"));
+        assert!(!has_changed(Some(&old), &with_checks(Some("PENDING"))));
+        assert!(has_changed(Some(&old), &with_checks(Some("SUCCESS"))));
+        assert!(has_changed(Some(&old), &with_checks(None)));
+    }
+
+    #[test]
     fn put_compares_what_is_shown_with_changes_made_in_the_app() {
         let cache = Cache::default();
         let found = |labels: &[&str], at: f64| {
@@ -500,7 +543,7 @@ pub mod tests {
     }
 
     #[test]
-    fn a_created_issue_can_be_changed_and_removed() {
+    fn a_created_issue_can_be_changed_closed_and_reopened() {
         let cache = Cache::default();
         cache.put("q", found(&["a"], 0.0), 0.0);
         cache.add_created(item("new", "1"), HashSet::from(["q".into()]), 1_000.0);
@@ -532,9 +575,13 @@ pub mod tests {
             "bug"
         );
 
-        assert!(!cache.remove_created("a"));
-        assert!(cache.remove_created("new"));
+        assert!(!cache.set_created_open("a", false));
+        assert!(!cache.set_created_open("new", true), "already open");
+        assert!(cache.set_created_open("new", false));
+        assert!(!cache.set_created_open("new", false), "already closed");
         assert_eq!(shown(&cache.get("q").unwrap()), (vec!["a"], 1));
+        assert!(cache.set_created_open("new", true));
+        assert_eq!(shown(&cache.get("q").unwrap()), (vec!["new", "a"], 2));
 
         // Discarded along with the results when the account changes.
         cache.add_created(item("new", "1"), HashSet::from(["q".into()]), 1_000.0);

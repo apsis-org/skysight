@@ -18,12 +18,15 @@ import {
 } from "../bindings";
 import type { UndoNotice } from "../components/UndoToast";
 import {
+  type Cell,
   FIELD_NOUN,
   type PendingEdit,
   applyDelta,
   applyPending,
   editFailure,
+  errorAfterEdit,
   isEmptyDelta,
+  refusedReason,
   remainingDelta,
 } from "../lib/cellEdit";
 import { type ChoicesResult, createChoiceCache } from "../lib/choiceCache";
@@ -83,6 +86,8 @@ export function useSkysight() {
   const [undoNotice, setUndoNotice] = useState<UndoNotice | null>(null);
   /** Changes that failed. A failure can arrive before the change's ID does. */
   const failedChanges = useRef(new Set<number>());
+  /** The cell whose change failed last. */
+  const failedCell = useRef<Cell | null>(null);
   /** Changes shown in the list but not registered on the Rust side yet, oldest first. */
   const [pending, setPending] = useState<readonly PendingEdit[]>([]);
   const lastPendingId = useRef(0);
@@ -177,6 +182,7 @@ export function useSkysight() {
         void loadSections().then(() => setReloadToken((t) => t + 1));
       }),
       events.editFailed.listen(({ payload }) => {
+        failedCell.current = { itemId: payload.itemId, field: payload.field };
         setError(payload.error);
         const change = payload.change ?? null;
         if (change === null) return;
@@ -352,14 +358,22 @@ export function useSkysight() {
       const reference = `${item.repository}#${item.number}`;
       const id = ++lastPendingId.current;
       setPending((prev) => [...prev, { id, item, field, delta }]);
-      setError(null);
+      const cell: Cell = { itemId: item.id, field };
+      const failed = failedCell.current;
+      setError((prev) => errorAfterEdit(prev, failed, cell));
 
+      const fail = (error: AppError) => {
+        failedCell.current = cell;
+        setError(editFailure(error, field, reference));
+      };
       const register = async () => {
         const read = await reading;
         if (read.status === "error") {
-          setError(editFailure(read.error, field, reference));
+          fail(read.error);
           return;
         }
+        const refused = refusedReason(delta, read.data);
+        if (refused !== null) fail({ kind: "edit", message: refused });
         const remaining = remainingDelta(delta, read.data);
         if (isEmptyDelta(remaining)) return;
         const target = { sectionId: owner, kind, itemId: item.id, reference };
@@ -389,7 +403,7 @@ export function useSkysight() {
             : {
                 message: `Changed ${FIELD_NOUN[field]} of ${reference}`,
                 change,
-                cell: { itemId: item.id, field },
+                cell,
               },
         );
       };

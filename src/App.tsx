@@ -45,6 +45,7 @@ import {
   EMPTY_DELTA,
   editableField,
   indexAfterRemoval,
+  isEditFailure,
   nextEditable,
   previewEdit,
 } from "./lib/cellEdit";
@@ -1370,8 +1371,7 @@ export default function App() {
 
   // Show only one app-wide error. Priority: failed changes (otherwise the value would go back without explanation) →
   // settings → connection → other actions.
-  const editError =
-    sky.error?.kind === "edit" || sky.error?.kind === "missingProjectScope" ? sky.error : null;
+  const editError = sky.error && isEditFailure(sky.error) ? sky.error : null;
   const banner = editError ?? sky.status?.configError ?? sky.status?.connectionError ?? sky.error;
   const noSections = sky.allSections !== null && sky.allSections.length === 0;
   const allHidden = !noSections && sky.sections !== null && sky.sections.length === 0;

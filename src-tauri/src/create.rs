@@ -156,23 +156,29 @@ where
     })
     .await?;
 
-    let added = match edit::project_request(&node.id, &issue.projects, &[]) {
-        Some(request) => {
-            auth::with_token(&get_token, &invalidate_token, |token| {
-                let sending = send(token, request.clone());
-                async move { edit::check_saved(&sending.await?.body, EditField::Project) }
-            })
-            .await
-        }
-        None => Ok(()),
+    // The projects it was added to, and why it could not be added to the others.
+    let (added, error) = match edit::project_request(&node.id, &issue.projects, &[]) {
+        Some(request) => auth::with_token(&get_token, &invalidate_token, |token| {
+            let sending = send(token, request.clone());
+            async move {
+                let body = sending.await?.body;
+                match edit::check_saved(&body, EditField::Project) {
+                    Ok(()) => Ok((issue.projects.iter().collect(), None)),
+                    Err(error) => match edit::added_projects(&body, &issue.projects) {
+                        added if added.is_empty() => Err(error),
+                        added => Ok((added, Some(error))),
+                    },
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|error| (Vec::new(), Some(error))),
+        None => (Vec::new(), None),
     };
     let row = row.map(|row| Item {
         labels: issue.labels.iter().map(Into::into).collect(),
         assignees: issue.assignees.iter().map(Into::into).collect(),
-        projects: match added {
-            Ok(()) => issue.projects.iter().map(Into::into).collect(),
-            Err(_) => Vec::new(),
-        },
+        projects: added.into_iter().map(Into::into).collect(),
         ..row
     });
     Ok(Creation {
@@ -180,7 +186,7 @@ where
         issue: CreatedIssue {
             number: node.number,
             url: node.url,
-            project_error: added.err().map(project_error),
+            project_error: error.map(project_error),
         },
         row,
     })
@@ -357,6 +363,22 @@ mod tests {
         let row = creation.row.unwrap();
         assert!(row.projects.is_empty());
         assert_eq!(row.labels.len(), 1);
+    }
+
+    #[test]
+    fn the_row_has_only_the_projects_it_was_added_to() {
+        let response = created_with_row(row_node()).to_string();
+        let partial = r#"{"data":{"add0":null,"add1":{"clientMutationId":null}},"errors":[{"type":"FORBIDDEN","path":["add0"],"message":"No"}]}"#;
+        let run = run(&issue(&["P", "Q"]), vec![reply(&response), reply(partial)]);
+        assert_eq!(run.steps(), [("create", "t0"), ("add", "t0")]);
+        let creation = run.result.unwrap();
+        assert_eq!(
+            creation.issue.project_error,
+            Some(AppError::Edit("No".into()))
+        );
+        let projects = creation.row.unwrap().projects;
+        let titles: Vec<_> = projects.iter().map(|p| p.title.as_str()).collect();
+        assert_eq!(titles, ["Q"]);
     }
 
     #[test]

@@ -13,12 +13,14 @@ import {
   diffChoices,
   editFailure,
   editableField,
+  errorAfterEdit,
   indexAfterRemoval,
   isEmptyDelta,
   nextEditable,
   previewEdit,
   pruneTouched,
   refreshChoices,
+  refusedReason,
   remainingDelta,
   searchChoices,
   toggleChoice,
@@ -266,6 +268,37 @@ describe("remainingDelta", () => {
   });
 });
 
+describe("refusedReason", () => {
+  it("explains what is locked or gone", () => {
+    const delta = {
+      add: [value("new"), value("archived"), value("gone")],
+      remove: [value("read-only")],
+    };
+    const latest = [
+      choice("new", false),
+      choice("archived", true, "Archived"),
+      choice("read-only", true, "Read-only"),
+    ];
+    expect(refusedReason(delta, latest)).toBe(
+      "archived can't be added (Archived), gone can't be added (no longer available), read-only can't be removed (Read-only)",
+    );
+  });
+
+  it("is null for what can be changed or is already so", () => {
+    const delta = {
+      add: [value("new"), value("has")],
+      remove: [value("old"), value("absent"), value("gone")],
+    };
+    const latest = [
+      choice("new", false),
+      choice("has", true),
+      choice("old", true),
+      choice("absent", false),
+    ];
+    expect(refusedReason(delta, latest)).toBeNull();
+  });
+});
+
 describe("applyPending", () => {
   const row = (id: string) => ({ id, labels: [], assignees: [], projects: [] });
   const pending = (id: number, itemId: string, delta: Partial<typeof EMPTY_DELTA>) => ({
@@ -336,5 +369,27 @@ describe("editFailure", () => {
   it("keeps errors that say what to do", () => {
     const error = { kind: "missingProjectScope" } as const;
     expect(editFailure(error, "project", "o/r#1")).toBe(error);
+  });
+});
+
+describe("errorAfterEdit", () => {
+  const failed = { itemId: "1", field: "labels" } as const;
+  const error = { kind: "edit", message: "Could not change the labels of o/r#1: No" } as const;
+
+  it("keeps a failed change explained while other cells are changed", () => {
+    expect(errorAfterEdit(error, failed, { itemId: "2", field: "labels" })).toBe(error);
+    expect(errorAfterEdit(error, failed, { itemId: "1", field: "project" })).toBe(error);
+    const missing = { kind: "missingProjectScope" } as const;
+    expect(errorAfterEdit(missing, failed, { itemId: "2", field: "project" })).toBe(missing);
+  });
+
+  it("clears it when the same cell is changed again", () => {
+    expect(errorAfterEdit(error, failed, { itemId: "1", field: "labels" })).toBeNull();
+  });
+
+  it("clears other errors", () => {
+    const network = { kind: "network", message: "timed out" } as const;
+    expect(errorAfterEdit(network, failed, { itemId: "2", field: "labels" })).toBeNull();
+    expect(errorAfterEdit(null, null, { itemId: "2", field: "labels" })).toBeNull();
   });
 });

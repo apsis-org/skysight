@@ -279,6 +279,9 @@ export type EditFailed = EditFailed_Serialize | EditFailed_Deserialize;
 export type EditFailed_Deserialize = {
 	/**  ID returned by `edit_item`. `None` if it was an undo that failed, or the change had been undone. */
 	change?: number | null,
+	/**  GraphQL node ID of the issue / PR. */
+	itemId: string,
+	field: EditField,
 	error: AppError,
 };
 
@@ -286,6 +289,9 @@ export type EditFailed_Deserialize = {
 export type EditFailed_Serialize = {
 	/**  ID returned by `edit_item`. `None` if it was an undo that failed, or the change had been undone. */
 	change: number | null,
+	/**  GraphQL node ID of the issue / PR. */
+	itemId: string,
+	field: EditField,
 	error: AppError,
 };
 
