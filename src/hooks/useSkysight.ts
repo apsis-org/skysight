@@ -114,8 +114,12 @@ export function useSkysight() {
   const activeView = activeSection ? findActiveView(activeSection, kind, activeViews) : null;
   const viewName = activeView?.view.name ?? null;
   // Right after switching, don't show the previous tab's or view's results.
+  // Only the owner's case may change after launch (to GitHub's spelling), which is still the same tab.
   const current =
-    data && data.sectionId === activeId && data.kind === kind && data.view === viewName
+    data &&
+    data.sectionId.toLowerCase() === activeId?.toLowerCase() &&
+    data.kind === kind &&
+    data.view === viewName
       ? data
       : null;
   // Laid over every result, since the Rust side doesn't know about these changes yet.

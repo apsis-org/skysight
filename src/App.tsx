@@ -75,7 +75,7 @@ import {
 } from "./lib/repoTree";
 import { parseRepoPins, toggleRepoPin } from "./lib/repoPins";
 import { sortItems } from "./lib/sort";
-import { readStorage, writeStorage } from "./lib/storage";
+import { readOwnerStorage, writeOwnerStorage } from "./lib/storage";
 import { matchesTitle, numberQuery, sortByNumber } from "./lib/titleFilter";
 import { isConfigured } from "./lib/views";
 import "./App.css";
@@ -90,7 +90,7 @@ const KIND_LABEL: Record<ItemKind, string> = { issues: "issues", prs: "PRs" };
 
 /**
  * Where the sidebar selection is stored (WebView localStorage). Each tab (owner) gets its own key
- * with a `:<owner>` suffix, shared by issues, PRs, and all views of the tab.
+ * with a lowercase `:<owner>` suffix, shared by issues, PRs, and all views of the tab.
  */
 const REPO_FILTER_KEY = "skysight.repoFilter";
 
@@ -281,13 +281,13 @@ function SectionPane({
 }) {
   /** What the user last selected in the sidebar. `null` if nothing has been selected in this tab yet. */
   const [savedFilter, setSavedFilter] = useState<RepoFilter | null>(() =>
-    parseRepoFilter(readStorage(`${REPO_FILTER_KEY}:${owner}`)),
+    parseRepoFilter(readOwnerStorage(REPO_FILTER_KEY, owner)),
   );
   /** Shown instead while `savedFilter` has no rows. Never saved, so the user's selection comes back with its rows. */
   const [substituteFilter, setSubstituteFilter] = useState<RepoFilter | null>(null);
   /** Repositories pinned to the top of the sidebar, in the order they were pinned. */
   const [pinnedRepos, setPinnedRepos] = useState<readonly string[]>(() =>
-    parseRepoPins(readStorage(`${PINNED_REPOS_KEY}:${owner}`)),
+    parseRepoPins(readOwnerStorage(PINNED_REPOS_KEY, owner)),
   );
   const [selectedId, setSelectedId] = useState<string | null>(null);
   /** Whether the detail panel for the selected row is open. While open, its content follows the selected row. */
@@ -331,12 +331,12 @@ function SectionPane({
   /** Select in the sidebar. The only place that changes the saved selection. */
   const selectFilter = (next: RepoFilter) => {
     setSavedFilter(next);
-    writeStorage(`${REPO_FILTER_KEY}:${owner}`, next);
+    writeOwnerStorage(REPO_FILTER_KEY, owner, next);
   };
   const togglePin = (fullName: string) => {
     const next = toggleRepoPin(pinnedRepos, fullName);
     setPinnedRepos(next);
-    writeStorage(`${PINNED_REPOS_KEY}:${owner}`, next);
+    writeOwnerStorage(PINNED_REPOS_KEY, owner, next);
   };
   // Decide from all rows in the section so columns don't appear or disappear with filtering.
   const showStatus = useMemo(() => items.some(hasStatus), [items]);
@@ -1445,7 +1445,8 @@ export default function App() {
       )}
       {active && activeView && (
         <SectionPane
-          key={`${active.id}:${sky.kind}:${activeView.view.name}`}
+          // Lowercase, so the list isn't reset when the owner changes to GitHub's spelling after launch.
+          key={`${active.id.toLowerCase()}:${sky.kind}:${activeView.view.name}`}
           owner={active.id}
           data={sky.data}
           views={active[sky.kind]}

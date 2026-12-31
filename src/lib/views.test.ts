@@ -60,6 +60,11 @@ describe("activeView", () => {
     expect(activeView(target, "prs", remembered)?.view.name).toBe("c");
   });
 
+  it("ignores the case of the owner", () => {
+    const remembered = { [viewKey("O", "issues")]: "b" };
+    expect(activeView(target, "issues", remembered)?.view.name).toBe("b");
+  });
+
   it("falls back to the first view, or null without views", () => {
     expect(activeView(target, "issues", { [viewKey("o", "issues")]: "gone" })?.view.name).toBe("a");
     expect(activeView(target, "issues", {})?.view.name).toBe("a");
@@ -71,6 +76,12 @@ describe("parseActiveViews", () => {
   it("drops malformed values", () => {
     expect(parseActiveViews('{"o:issues":"a","o:prs":1}')).toEqual({ "o:issues": "a" });
     for (const json of [null, "not json", "[]", "null"]) expect(parseActiveViews(json)).toEqual({});
+  });
+
+  it("finds a view saved before keys were lowercase, whatever the case of the owner", () => {
+    const remembered = parseActiveViews('{"Octo-Org:issues":"b"}');
+    expect(remembered[viewKey("octo-org", "issues")]).toBe("b");
+    expect(remembered[viewKey("Octo-Org", "issues")]).toBe("b");
   });
 });
 
