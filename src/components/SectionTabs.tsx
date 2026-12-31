@@ -43,16 +43,17 @@ export function SectionTabs({
   const focusActive = useRef(false);
   const [reordering, setReordering] = useState<Reordering | null>(null);
 
-  // Keep the selected tab in view, also when switched by keyboard.
+  const activeIndex = sections.findIndex((section) => section.id === activeId);
+
+  // Keep the selected tab in view, also when switched by keyboard or moved by tabs added before it.
   useEffect(() => {
     activeRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
     if (focusActive.current) {
       focusActive.current = false;
       activeRef.current?.focus({ preventScroll: true });
     }
-  }, [activeId]);
+  }, [activeId, activeIndex]);
 
-  const activeIndex = sections.findIndex((section) => section.id === activeId);
   /** The tab that is a Tab stop. The first tab if none is selected. */
   const tabbableIndex = activeIndex >= 0 ? activeIndex : 0;
 

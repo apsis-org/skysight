@@ -12,11 +12,11 @@ import {
 } from "../lib/columns";
 import type { ColumnFilters, FilterColumn } from "../lib/columnFilter";
 import { type SortState, nextSort, parseSort } from "../lib/sort";
-import { readStorage as read, writeStorage as write } from "../lib/storage";
+import { readOwnerStorage, readStorage, writeOwnerStorage as write } from "../lib/storage";
 
 /**
  * Where column settings are stored (WebView localStorage). Issue content is never stored.
- * Each tab (owner) gets its own key with a `:<owner>` suffix (e.g. `skysight.sort:octocat`).
+ * Each tab (owner) gets its own key with a lowercase `:<owner>` suffix (e.g. `skysight.sort:octocat`).
  * The key without a suffix holds the global settings from before per-tab storage. Tabs not yet saved start from it.
  */
 const WIDTHS_KEY = "skysight.columnWidths";
@@ -25,11 +25,6 @@ const ORDER_KEY = "skysight.columnOrder";
 const SORT_KEY = "skysight.sort";
 const WRAPPED_KEY = "skysight.wrappedColumns";
 
-/** Storage key for each tab (owner). */
-function keyOf(key: string, owner: string): string {
-  return `${key}:${owner}`;
-}
-
 /**
  * Column widths, hidden columns, wrapped columns, order, and row sort. Stored per tab (`owner`)
  * and persisted across launches. Issues and PRs share the same settings.
@@ -37,7 +32,7 @@ function keyOf(key: string, owner: string): string {
  */
 export function useColumnSettings(owner: string) {
   /** This tab's settings. If none yet, the global settings from before per-tab storage. */
-  const load = (key: string) => read(keyOf(key, owner)) ?? read(key);
+  const load = (key: string) => readOwnerStorage(key, owner) ?? readStorage(key);
 
   const [widths, setWidths] = useState<ColumnWidths>(() => parseWidths(load(WIDTHS_KEY)));
   const [hidden, setHidden] = useState<ReadonlySet<ColumnId>>(() => parseHidden(load(HIDDEN_KEY)));
@@ -53,7 +48,7 @@ export function useColumnSettings(owner: string) {
     (id: ColumnId, width: number, persist: boolean) => {
       setWidths((prev) => {
         const next = { ...prev, [id]: clampWidth(id, width) };
-        if (persist) write(keyOf(WIDTHS_KEY, owner), next);
+        if (persist) write(WIDTHS_KEY, owner, next);
         return next;
       });
     },
@@ -66,7 +61,7 @@ export function useColumnSettings(owner: string) {
       setWidths((prev) => {
         const next = { ...prev };
         delete next[id];
-        write(keyOf(WIDTHS_KEY, owner), next);
+        write(WIDTHS_KEY, owner, next);
         return next;
       });
     },
@@ -80,7 +75,7 @@ export function useColumnSettings(owner: string) {
         const next = new Set(prev);
         if (next.has(id)) next.delete(id);
         else next.add(id);
-        write(keyOf(HIDDEN_KEY, owner), [...next]);
+        write(HIDDEN_KEY, owner, [...next]);
         return next;
       });
     },
@@ -94,7 +89,7 @@ export function useColumnSettings(owner: string) {
         const next = new Set(prev);
         if (next.has(id)) next.delete(id);
         else next.add(id);
-        write(keyOf(WRAPPED_KEY, owner), [...next]);
+        write(WRAPPED_KEY, owner, [...next]);
         return next;
       });
     },
@@ -106,7 +101,7 @@ export function useColumnSettings(owner: string) {
     (id: ColumnId, beforeId: ColumnId | null) => {
       setOrder((prev) => {
         const next = moveColumn(prev, id, beforeId);
-        write(keyOf(ORDER_KEY, owner), next);
+        write(ORDER_KEY, owner, next);
         return next;
       });
     },
@@ -116,7 +111,7 @@ export function useColumnSettings(owner: string) {
   /** Reset to the default order. */
   const resetOrder = useCallback(() => {
     setOrder(DEFAULT_ORDER);
-    write(keyOf(ORDER_KEY, owner), DEFAULT_ORDER);
+    write(ORDER_KEY, owner, DEFAULT_ORDER);
   }, [owner]);
 
   /** Sort when column `id`'s name is clicked (first click → reversed → cleared). */
@@ -124,7 +119,7 @@ export function useColumnSettings(owner: string) {
     (id: ColumnId) => {
       setSort((prev) => {
         const next = nextSort(prev, id);
-        write(keyOf(SORT_KEY, owner), next);
+        write(SORT_KEY, owner, next);
         return next;
       });
     },

@@ -24,11 +24,12 @@ export function isConfigured(section: SectionViews): boolean {
 /** Name of the last viewed view, per tab and kind (`viewKey`). */
 export type ActiveViews = Readonly<Record<string, string>>;
 
+/** Lowercase, since the owner is spelled as in the config file until GitHub's spelling is known. */
 export function viewKey(owner: string, kind: ItemKind): string {
-  return `${owner}:${kind}`;
+  return `${owner.toLowerCase()}:${kind}`;
 }
 
-/** Reads the saved names. Drops malformed values. */
+/** Reads the saved names. Drops malformed values. Keys saved before they were lowercase are converted. */
 export function parseActiveViews(json: string | null): ActiveViews {
   if (!json) return {};
   let value: unknown;
@@ -39,9 +40,9 @@ export function parseActiveViews(json: string | null): ActiveViews {
   }
   if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
   return Object.fromEntries(
-    Object.entries(value).filter(
-      (entry): entry is [string, string] => typeof entry[1] === "string",
-    ),
+    Object.entries(value)
+      .filter((entry): entry is [string, string] => typeof entry[1] === "string")
+      .map(([key, name]) => [key.toLowerCase(), name]),
   );
 }
 

@@ -17,6 +17,7 @@ import {
   events,
 } from "../bindings";
 import type { UndoNotice } from "../components/UndoToast";
+import { findActiveTab, parseActiveKind, parseActiveTab } from "../lib/activeTab";
 import {
   type Cell,
   FIELD_NOUN,
@@ -44,6 +45,12 @@ import { useLatest } from "./useLatest";
 
 /** Where the tab order is stored (WebView localStorage). */
 const TAB_ORDER_KEY = "skysight.tabOrder";
+
+/** Where the last selected tab is stored (WebView localStorage). */
+const ACTIVE_TAB_KEY = "skysight.activeTab";
+
+/** Where the last selected kind, shared by all tabs, is stored (WebView localStorage). */
+const ACTIVE_KIND_KEY = "skysight.activeKind";
 
 /** Where the last viewed view of each tab and kind is stored (WebView localStorage). */
 const ACTIVE_VIEWS_KEY = "skysight.activeViews";
@@ -76,9 +83,12 @@ export function useSkysight() {
     [allSections],
   );
   const [status, setStatus] = useState<Status | null>(null);
-  /** Selected tab. `null` if none selected yet (the first tab is shown). */
-  const [requestedId, setRequestedId] = useState<string | null>(null);
-  const [kind, setKind] = useState<ItemKind>("issues");
+  /** Last selected tab, even if it isn't in the list now. `null` if none selected yet (the first tab is shown). */
+  const [requestedId, setRequestedId] = useState(() => parseActiveTab(readStorage(ACTIVE_TAB_KEY)));
+  const [kind, setKind] = useState(() => parseActiveKind(readStorage(ACTIVE_KIND_KEY)));
+  const [activeViews, setActiveViews] = useState(() =>
+    parseActiveViews(readStorage(ACTIVE_VIEWS_KEY)),
+  );
   const [data, setData] = useState<SectionData | null>(null);
   const [error, setError] = useState<AppError | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -96,20 +106,20 @@ export function useSkysight() {
   /** Incrementing this refetches the current tab. */
   const [reloadToken, setReloadToken] = useState(0);
 
-  // If the selected tab disappears (e.g. org membership changed), show the first tab. IDs are owner logins.
-  const activeSection =
-    sections?.find((section) => section.id === requestedId) ?? sections?.[0] ?? null;
+  // While the selected tab isn't in the list, the first tab is shown, but the selection is kept so it comes back with the tab.
+  const activeSection = sections ? findActiveTab(sections, requestedId) : null;
   const activeId = activeSection?.id ?? null;
   // Don't fetch tabs with no views yet.
   const configured = activeSection !== null && isConfigured(activeSection);
-  const [activeViews, setActiveViews] = useState(() =>
-    parseActiveViews(readStorage(ACTIVE_VIEWS_KEY)),
-  );
   const activeView = activeSection ? findActiveView(activeSection, kind, activeViews) : null;
   const viewName = activeView?.view.name ?? null;
   // Right after switching, don't show the previous tab's or view's results.
+  // Only the owner's case may change after launch (to GitHub's spelling), which is still the same tab.
   const current =
-    data && data.sectionId === activeId && data.kind === kind && data.view === viewName
+    data &&
+    data.sectionId.toLowerCase() === activeId?.toLowerCase() &&
+    data.kind === kind &&
+    data.view === viewName
       ? data
       : null;
   // Laid over every result, since the Rust side doesn't know about these changes yet.
@@ -237,12 +247,24 @@ export function useSkysight() {
     };
   }, [latest, refreshRef]);
 
+  /** Show the tab `id`. Persists across launches. */
+  const requestTab = useCallback((id: string) => {
+    setRequestedId(id);
+    writeStorage(ACTIVE_TAB_KEY, id);
+  }, []);
+
+  /** Switch between issues and PRs. Persists across launches. */
+  const selectKind = useCallback((next: ItemKind) => {
+    setKind(next);
+    writeStorage(ACTIVE_KIND_KEY, next);
+  }, []);
+
   const selectSection = useCallback(
     (index: number) => {
       const section = sections?.[index];
-      if (section) setRequestedId(section.id);
+      if (section) requestTab(section.id);
     },
-    [sections],
+    [sections, requestTab],
   );
 
   /** Move `delta` tabs from the current one. Wraps around past either end. */
@@ -251,9 +273,9 @@ export function useSkysight() {
       if (!sections) return;
       const current = sections.findIndex((section) => section.id === activeId);
       const section = sections[cycleIndex(current, delta, sections.length)];
-      if (section) setRequestedId(section.id);
+      if (section) requestTab(section.id);
     },
-    [sections, activeId],
+    [sections, activeId, requestTab],
   );
 
   /** Remember the view to show for a tab and kind. Persists across launches. */
@@ -490,7 +512,7 @@ export function useSkysight() {
     deleteView,
     tabCount,
     kind,
-    setKind,
+    setKind: selectKind,
     selectSection,
     stepSection,
     data: shown,
