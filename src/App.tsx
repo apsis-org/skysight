@@ -10,6 +10,7 @@ import {
 } from "react";
 import {
   type AppError,
+  type Delta_Serialize as Delta,
   type EditField,
   type Item_Serialize as Item,
   type ItemKind,
@@ -40,7 +41,14 @@ import { useKeyboard } from "./hooks/useKeyboard";
 import { useLatest } from "./hooks/useLatest";
 import { useNow } from "./hooks/useNow";
 import { useSkysight } from "./hooks/useSkysight";
-import { EMPTY_DELTA, indexAfterRemoval, previewEdit } from "./lib/cellEdit";
+import {
+  EMPTY_DELTA,
+  editableField,
+  indexAfterRemoval,
+  nextEditable,
+  previewEdit,
+} from "./lib/cellEdit";
+import type { ChoicesResult } from "./lib/choiceCache";
 import {
   type ColumnId,
   type ColumnWidths,
@@ -70,6 +78,12 @@ import { readStorage, writeStorage } from "./lib/storage";
 import { matchesTitle, numberQuery, sortByNumber } from "./lib/titleFilter";
 import { isConfigured } from "./lib/views";
 import "./App.css";
+
+/** How long the pointer stays on a cell before its choices are loaded ahead (ms), so that just passing over cells loads nothing. */
+const HOVER_MS = 150;
+
+/** The row whose editor opens next ("Next" was pressed). */
+type Advance = Pick<CellEdit, "field" | "order"> & { itemId: string };
 
 const KIND_LABEL: Record<ItemKind, string> = { issues: "issues", prs: "PRs" };
 
@@ -217,7 +231,11 @@ function SectionPane({
   refreshing,
   keyboardEnabled,
   editing,
+  advance,
   onEditCell,
+  onAdvance,
+  onNextItem,
+  onPrefetchChoices,
   onKindChange,
   onStepSection,
   onSelectView,
@@ -241,7 +259,15 @@ function SectionPane({
   keyboardEnabled: boolean;
   /** The cell whose editor is open, with the changes made so far. */
   editing: CellEdit | null;
+  /** The row to open the editor of, as soon as the change to the previous one is drawn. */
+  advance: Advance | null;
   onEditCell: (edit: CellEdit) => void;
+  /** Called with `null` once `advance` is handled, whether or not there was a cell to open. */
+  onAdvance: (advance: Advance | null) => void;
+  /** Tells which row "Next" goes to while an editor is open (`null` if there is none). */
+  onNextItem: (item: Item | null) => void;
+  /** The pointer stays on a cell that can be changed. */
+  onPrefetchChoices: (item: Item, field: EditField) => void;
   onKindChange: (kind: ItemKind) => void;
   onStepSection: (delta: 1 | -1) => void;
   onSelectView: (name: string) => void;
@@ -630,14 +656,71 @@ function SectionPane({
     setDetailOpen(true);
   }, []);
 
-  /** Select `item`'s row and open the editor of one of its cells. */
+  const visibleItemsRef = useLatest(visibleItems);
+  /** Select `item`'s row and open the editor of one of its cells. `order` is given while going through the rows with "Next". */
   const editCell = useCallback(
-    (item: Item, field: EditField, anchor: HTMLElement) => {
+    (item: Item, field: EditField, anchor: HTMLElement, order?: readonly string[]) => {
       setSelectedId(item.id);
-      onEditCell({ owner, kind, item, field, anchor, delta: EMPTY_DELTA });
+      onEditCell({
+        owner,
+        kind,
+        item,
+        field,
+        anchor,
+        delta: EMPTY_DELTA,
+        order: order ?? visibleItemsRef.current.map((i) => i.id),
+        reads: 0,
+      });
     },
-    [onEditCell, owner, kind],
+    [onEditCell, owner, kind, visibleItemsRef],
   );
+
+  const hoverTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const hoverCell = useCallback(
+    (item: Item, field: EditField | null) => {
+      clearTimeout(hoverTimer.current);
+      if (field === null) return;
+      hoverTimer.current = setTimeout(() => onPrefetchChoices(item, field), HOVER_MS);
+    },
+    [onPrefetchChoices],
+  );
+  useEffect(() => () => clearTimeout(hoverTimer.current), []);
+
+  const editingOrder = editing?.order;
+  const editingItemId = editing?.item.id;
+  const editingField = editing?.field;
+  const nextItem = useMemo(
+    () =>
+      editingOrder && editingItemId !== undefined && editingField
+        ? nextEditable(editingOrder, editingItemId, visibleItems, editingField)
+        : null,
+    [editingOrder, editingItemId, editingField, visibleItems],
+  );
+  // The editor is outside this component. Told before paint, so the button never shows a row that is gone.
+  useLayoutEffect(() => {
+    onNextItem(nextItem);
+    return () => onNextItem(null);
+  }, [nextItem, onNextItem]);
+
+  // "Next" was pressed: the list is already drawn with the change just made, so open the editor where the row is now.
+  useLayoutEffect(() => {
+    if (!advance) return;
+    onAdvance(null);
+    const { itemId, field, order } = advance;
+    const item =
+      visibleItems.find((i) => i.id === itemId && editableField(i, field) !== null) ??
+      nextEditable(order, itemId, visibleItems, field);
+    if (!item) return;
+    const row = listRef.current?.querySelector<HTMLElement>(
+      `[data-index="${visibleItems.indexOf(item)}"]`,
+    );
+    const anchor = row?.querySelector<HTMLElement>(`.cell-edit[data-field="${field}"]`);
+    if (!row || !anchor) return;
+    // Rows outside the visible area aren't laid out. Lay this one out now, since the editor is placed next to its cell.
+    row.style.setProperty("content-visibility", "visible");
+    row.scrollIntoView({ block: "nearest" });
+    editCell(item, field, anchor, order);
+  }, [advance, onAdvance, visibleItems, editCell]);
 
   const selectItem = useCallback((item: Item) => setSelectedId(item.id), []);
 
@@ -667,7 +750,8 @@ function SectionPane({
 
   /** The row whose cell was edited last, and where it is. */
   const editedRow = useRef<{ id: string; index: number } | null>(null);
-  const editingId = editing?.item.id ?? null;
+  // Going on to the next row counts as editing, so focus and selection aren't restored in between.
+  const editingId = editing?.item.id ?? advance?.itemId ?? null;
   const wasEditing = useRef(false);
   const focusListRef = useLatest(focusList);
   useEffect(() => {
@@ -957,6 +1041,7 @@ function SectionPane({
                       onOpen={openDetail}
                       onOpenLinked={open}
                       onEdit={editCell}
+                      onHoverCell={hoverCell}
                       editingField={editing?.item.id === item.id ? editing.field : null}
                       tagSlot={hasTags}
                     />
@@ -1250,6 +1335,10 @@ export default function App() {
   const refocusViewRef = useRef(false);
   /** The cell being edited, and the list it is in. Kept here so the editor stays open whatever happens to the row. */
   const [cellEdit, setCellEdit] = useState<CellEdit | null>(null);
+  /** The row "Next" in the cell editor goes to. */
+  const [nextItem, setNextItem] = useState<Item | null>(null);
+  /** Set from pressing "Next" until the editor of that row is open. */
+  const [advance, setAdvance] = useState<Advance | null>(null);
   /** The tab an issue is being created in, and the repository (`owner/name`) it was opened with. */
   const [newIssue, setNewIssue] = useState<{ owner: string; repository: string | null } | null>(
     null,
@@ -1268,6 +1357,15 @@ export default function App() {
   const openUrl = async (url: string) => {
     const result = await commands.openUrl(url);
     if (result.status === "error") sky.setError(result.error);
+  };
+
+  /** Closes the cell editor and sends what was changed. */
+  const sendEdit = (delta: Delta, reading: Promise<ChoicesResult>) => {
+    if (!cellEdit) return;
+    // Both update the list in the same render, so the old value doesn't show in between.
+    setCellEdit(null);
+    const { owner, kind, item, field } = cellEdit;
+    sky.editItem(owner, kind, item, field, delta, reading);
   };
 
   // Show only one app-wide error. Priority: failed changes (otherwise the value would go back without explanation) →
@@ -1356,9 +1454,13 @@ export default function App() {
           kind={sky.kind}
           now={now}
           refreshing={sky.refreshing}
-          keyboardEnabled={!pickerOpen && !newIssue && !cellEdit}
+          keyboardEnabled={!pickerOpen && !newIssue && !cellEdit && !advance}
           editing={cellEdit}
+          advance={advance}
           onEditCell={setCellEdit}
+          onAdvance={setAdvance}
+          onNextItem={setNextItem}
+          onPrefetchChoices={sky.prefetchChoices}
           onKindChange={sky.setKind}
           onStepSection={sky.stepSection}
           onSelectView={sky.selectView}
@@ -1403,12 +1505,15 @@ export default function App() {
         <CellEditor
           key={`${cellEdit.item.id}:${cellEdit.field}`}
           edit={cellEdit}
+          remembered={sky.rememberedChoices(cellEdit.item, cellEdit.field)}
+          next={nextItem}
+          readChoices={sky.readChoices}
           onChange={(delta) => setCellEdit((prev) => prev && { ...prev, delta })}
-          onClose={(delta) => {
-            // Both update the list in the same render, so the old value doesn't show in between.
-            setCellEdit(null);
-            const { owner, kind, item, field } = cellEdit;
-            void sky.editItem(owner, kind, item, field, delta);
+          onClose={sendEdit}
+          onNext={(delta, reading) => {
+            sendEdit(delta, reading);
+            if (!nextItem) return;
+            setAdvance({ itemId: nextItem.id, field: cellEdit.field, order: cellEdit.order });
           }}
           onOpenUrl={(url) => void openUrl(url)}
         />
@@ -1416,7 +1521,16 @@ export default function App() {
 
       <UndoToast
         notice={sky.undoNotice}
-        onUndo={(change) => void sky.undoEdit(change)}
+        onUndo={(change) => {
+          const cell = sky.undoNotice?.cell;
+          void sky.undoEdit(change, cell);
+          // The editor of that cell stays open, so read its choices again.
+          setCellEdit((prev) =>
+            prev && prev.item.id === cell?.itemId && prev.field === cell.field
+              ? { ...prev, reads: prev.reads + 1 }
+              : prev,
+          );
+        }}
         onOpenUrl={(url) => void openUrl(url)}
         onDismiss={sky.dismissUndo}
       />

@@ -5,13 +5,23 @@ import type {
 } from "../bindings";
 import {
   EMPTY_DELTA,
+  UNTOUCHED,
   applyDelta,
+  applyPending,
+  checkedIds,
+  choicesFromRow,
   diffChoices,
+  editFailure,
   editableField,
   indexAfterRemoval,
   isEmptyDelta,
+  nextEditable,
   previewEdit,
+  pruneTouched,
+  refreshChoices,
+  remainingDelta,
   searchChoices,
+  toggleChoice,
 } from "./cellEdit";
 
 const value = (name: string, rest: Partial<EditValue> = {}): EditValue => ({
@@ -141,5 +151,190 @@ describe("indexAfterRemoval", () => {
     expect(indexAfterRemoval(1, 3)).toBe(1);
     expect(indexAfterRemoval(2, 2)).toBe(1);
     expect(indexAfterRemoval(0, 0)).toBe(-1);
+  });
+});
+
+describe("choicesFromRow", () => {
+  const row = {
+    labels: [
+      { name: "ui", color: "c5def5" },
+      { name: "Bug", color: "d73a4a" },
+    ],
+    assignees: [{ login: "me", avatarUrl: null }],
+    projects: [{ title: "Roadmap", url: "u2" }],
+  };
+
+  it("selects what the row shows and sorts like the latest choices", () => {
+    const remembered = [value("ui"), value("docs"), value("Bug"), value("API")];
+    expect(choicesFromRow(row, "labels", remembered)).toEqual([
+      choice("Bug", true),
+      choice("ui", true),
+      choice("API", false),
+      choice("docs", false),
+    ]);
+  });
+
+  it("doesn't let values that aren't remembered be changed yet", () => {
+    const [bug, ui] = choicesFromRow(row, "labels", [value("ui")]);
+    expect(bug).toMatchObject({ value: { name: "Bug", color: "d73a4a" }, selected: true });
+    expect(bug?.locked).not.toBeNull();
+    expect(ui).toEqual(choice("ui", true));
+  });
+
+  it("tells projects with the same title apart", () => {
+    const remembered = [
+      value("Roadmap", { id: "p1", url: "u1" }),
+      value("Roadmap", { id: "p2", url: "u2" }),
+    ];
+    const choices = choicesFromRow(row, "project", remembered);
+    expect(choices.map((c) => [c.value.id, c.selected])).toEqual([
+      ["p2", true],
+      ["p1", false],
+    ]);
+  });
+});
+
+describe("refreshChoices", () => {
+  it("keeps the order, drops what is gone, and appends what is new", () => {
+    const shown = [choice("a", true), choice("b", false), choice("c", false)];
+    const latest = [choice("c", true), choice("new", false), choice("a", true, "Archived")];
+    expect(refreshChoices(shown, latest, "labels")).toEqual([
+      choice("a", true, "Archived"),
+      choice("c", true),
+      choice("new", false),
+    ]);
+  });
+
+  it("replaces values known only from the row in place", () => {
+    const row = { labels: [{ name: "a", color: "ededed" }], assignees: [], projects: [] };
+    const shown = choicesFromRow(row, "labels", [value("b")]);
+    const latest = [choice("b", true), choice("a", true)];
+    expect(refreshChoices(shown, latest, "labels")).toEqual([choice("a", true), choice("b", true)]);
+  });
+});
+
+describe("checking choices before the latest ones arrive", () => {
+  const shown = [choice("a", true), choice("b", false), choice("c", false)];
+  const toggle = (...names: string[]) =>
+    names.reduce(
+      (touched, name) =>
+        toggleChoice(
+          touched,
+          shown.find((c) => c.value.name === name)!,
+        ),
+      UNTOUCHED,
+    );
+
+  it("treats a choice put back the way it was as untouched", () => {
+    expect(toggle("a", "b", "a")).toEqual(new Map([["id-b", true]]));
+    expect(toggle("b", "b").size).toBe(0);
+  });
+
+  it("keeps what was checked by hand and follows the latest state otherwise", () => {
+    const latest = [choice("a", false), choice("b", false), choice("c", true)];
+    const touched = pruneTouched(toggle("b"), latest);
+    expect(checkedIds(latest, touched)).toEqual(new Set(["id-b", "id-c"]));
+    expect(diffChoices(latest, checkedIds(latest, touched))).toEqual({
+      add: [value("b")],
+      remove: [],
+    });
+  });
+
+  it("forgets what is already so, can't be changed, or is gone", () => {
+    const latest = [choice("a", true, "Archived"), choice("b", true)];
+    const touched = pruneTouched(toggle("a", "b", "c"), latest);
+    expect(touched.size).toBe(0);
+    expect(checkedIds(latest, touched)).toEqual(new Set(["id-a", "id-b"]));
+  });
+});
+
+describe("remainingDelta", () => {
+  it("leaves out what is already so, can't be changed, or is gone", () => {
+    const delta = {
+      add: [value("has"), value("new"), value("gone"), value("closed")],
+      remove: [value("old"), value("absent"), value("archived")],
+    };
+    const latest = [
+      choice("has", true),
+      choice("new", false),
+      choice("closed", false, "Closed"),
+      choice("old", true),
+      choice("absent", false),
+      choice("archived", true, "Archived"),
+    ];
+    expect(remainingDelta(delta, latest)).toEqual({ add: [value("new")], remove: [value("old")] });
+  });
+});
+
+describe("applyPending", () => {
+  const row = (id: string) => ({ id, labels: [], assignees: [], projects: [] });
+  const pending = (id: number, itemId: string, delta: Partial<typeof EMPTY_DELTA>) => ({
+    id,
+    item: { id: itemId },
+    field: "labels" as const,
+    delta: { ...EMPTY_DELTA, ...delta },
+  });
+
+  it("lays changes over their rows in order, leaving other rows as they are", () => {
+    const items = [row("1"), row("2")];
+    const shown = applyPending(items, [
+      pending(1, "1", { add: [value("a"), value("b")] }),
+      pending(2, "1", { remove: [value("a")] }),
+    ]);
+    expect(shown[0]?.labels).toEqual([{ name: "b", color: "ededed" }]);
+    expect(shown[1]).toBe(items[1]);
+  });
+
+  it("returns the same list when nothing is waiting", () => {
+    const items = [row("1")];
+    expect(applyPending(items, [])).toBe(items);
+  });
+});
+
+describe("nextEditable", () => {
+  const row = (id: string, canLabel = true) => ({
+    id,
+    canLabel,
+    canAssign: true,
+    isPullRequest: false,
+  });
+  const order = ["1", "2", "3", "4"];
+
+  it("follows the original order, skipping rows that are gone or can't be changed", () => {
+    const items = [row("4"), row("3", false), row("1")];
+    expect(nextEditable(order, "1", items, "labels")?.id).toBe("4");
+    expect(nextEditable(order, "1", items, "assignees")?.id).toBe("3");
+  });
+
+  it("goes on from a row that is gone itself", () => {
+    expect(nextEditable(order, "2", [row("1"), row("3")], "labels")?.id).toBe("3");
+  });
+
+  it("is null when no row is left", () => {
+    expect(
+      nextEditable(
+        order,
+        "4",
+        order.map((id) => row(id)),
+        "labels",
+      ),
+    ).toBeNull();
+    expect(nextEditable(order, "3", [row("4", false)], "labels")).toBeNull();
+    expect(nextEditable(order, "unknown", [row("1")], "labels")).toBeNull();
+  });
+});
+
+describe("editFailure", () => {
+  it("says which change wasn't sent", () => {
+    const error = { kind: "network", message: "timed out" } as const;
+    expect(editFailure(error, "project", "o/r#1")).toEqual({
+      kind: "edit",
+      message: "Could not change the projects of o/r#1: timed out",
+    });
+  });
+
+  it("keeps errors that say what to do", () => {
+    const error = { kind: "missingProjectScope" } as const;
+    expect(editFailure(error, "project", "o/r#1")).toBe(error);
   });
 });

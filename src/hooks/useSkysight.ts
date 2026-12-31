@@ -17,7 +17,16 @@ import {
   events,
 } from "../bindings";
 import type { UndoNotice } from "../components/UndoToast";
-import { FIELD_NOUN, applyDelta, isEmptyDelta } from "../lib/cellEdit";
+import {
+  FIELD_NOUN,
+  type PendingEdit,
+  applyDelta,
+  applyPending,
+  editFailure,
+  isEmptyDelta,
+  remainingDelta,
+} from "../lib/cellEdit";
+import { type ChoicesResult, createChoiceCache } from "../lib/choiceCache";
 import { cycleIndex } from "../lib/keyboard";
 import { readStorage, writeStorage } from "../lib/storage";
 import { moveTab, orderTabs, parseTabOrder } from "../lib/tabOrder";
@@ -38,6 +47,9 @@ const ACTIVE_VIEWS_KEY = "skysight.activeViews";
 
 /** When returning to the window, refetch the current tab if it was last fetched before this. */
 const REFRESH_ON_FOCUS_AFTER_MS = 60_000;
+
+/** What can be chosen in the cell editor. Forgotten when the app quits. */
+const choiceCache = createChoiceCache((id, field) => commands.getEditChoices(id, field));
 
 /**
  * Communication with the Rust side. Holds the tab (account / org) list, app state, and the current tab's results,
@@ -71,6 +83,11 @@ export function useSkysight() {
   const [undoNotice, setUndoNotice] = useState<UndoNotice | null>(null);
   /** Changes that failed. A failure can arrive before the change's ID does. */
   const failedChanges = useRef(new Set<number>());
+  /** Changes shown in the list but not registered on the Rust side yet, oldest first. */
+  const [pending, setPending] = useState<readonly PendingEdit[]>([]);
+  const lastPendingId = useRef(0);
+  /** Settles once every change closed so far is registered (or given up). */
+  const registering = useRef<Promise<void>>(Promise.resolve());
   /** Incrementing this refetches the current tab. */
   const [reloadToken, setReloadToken] = useState(0);
 
@@ -90,6 +107,14 @@ export function useSkysight() {
     data && data.sectionId === activeId && data.kind === kind && data.view === viewName
       ? data
       : null;
+  // Laid over every result, since the Rust side doesn't know about these changes yet.
+  const shown = useMemo(
+    () =>
+      current && pending.length > 0
+        ? { ...current, items: applyPending(current.items, pending) }
+        : current,
+    [current, pending],
+  );
   const latest = useLatest({ activeId, configured, kind, viewName, current, refreshing });
 
   const loadSections = useCallback(async () => {
@@ -310,37 +335,71 @@ export function useSkysight() {
   }, []);
 
   /**
-   * Change the labels, assignees, or projects of an item in `owner`'s `kind` list. Shown right away; the Rust side then
-   * emits `section-updated` as the change progresses, and `edit-failed` if it can't be saved.
+   * Change the labels, assignees, or projects of an item in `owner`'s `kind` list. Shown right away, but registered only once
+   * `reading` (the latest choices of the cell) tells what is left to change, and after the changes made before it. The Rust side
+   * then emits `section-updated` as the change progresses, and `edit-failed` if it can't be saved.
    */
   const editItem = useCallback(
-    async (owner: string, kind: ItemKind, item: Item, field: EditField, delta: Delta) => {
+    (
+      owner: string,
+      kind: ItemKind,
+      item: Item,
+      field: EditField,
+      delta: Delta,
+      reading: Promise<ChoicesResult>,
+    ) => {
       if (isEmptyDelta(delta)) return;
       const reference = `${item.repository}#${item.number}`;
-      const target = { sectionId: owner, kind, itemId: item.id, reference };
-      const saving = commands.editItem(target, field, delta);
+      const id = ++lastPendingId.current;
+      setPending((prev) => [...prev, { id, item, field, delta }]);
       setError(null);
-      setData(
-        (prev) =>
-          prev && {
-            ...prev,
-            items: prev.items.map((i) => (i.id === item.id ? applyDelta(i, field, delta) : i)),
-          },
-      );
-      // A list requested before the change would show the old value again, so request a new one.
-      setReloadToken((t) => t + 1);
-      const result = await saving;
-      if (result.status === "error") {
-        setError(result.error);
+
+      const register = async () => {
+        const read = await reading;
+        if (read.status === "error") {
+          setError(editFailure(read.error, field, reference));
+          return;
+        }
+        const remaining = remainingDelta(delta, read.data);
+        if (isEmptyDelta(remaining)) return;
+        const target = { sectionId: owner, kind, itemId: item.id, reference };
+        const saving = commands.editItem(target, field, remaining);
+        setPending((prev) => prev.map((p) => (p.id === id ? { ...p, delta: remaining } : p)));
+        // A list requested before the change would show the old value again, so request a new one.
         setReloadToken((t) => t + 1);
-        return;
-      }
-      const change = result.data;
-      setUndoNotice(
-        change === null || failedChanges.current.has(change)
-          ? null
-          : { message: `Changed ${FIELD_NOUN[field]} of ${reference}`, change },
-      );
+        const result = await saving;
+        if (result.status === "error") {
+          setError(result.error);
+          setReloadToken((t) => t + 1);
+          return;
+        }
+        setData(
+          (prev) =>
+            prev && {
+              ...prev,
+              items: prev.items.map((i) =>
+                i.id === item.id ? applyDelta(i, field, remaining) : i,
+              ),
+            },
+        );
+        const change = result.data;
+        setUndoNotice(
+          change === null || failedChanges.current.has(change)
+            ? null
+            : {
+                message: `Changed ${FIELD_NOUN[field]} of ${reference}`,
+                change,
+                cell: { itemId: item.id, field },
+              },
+        );
+      };
+      const registered = registering.current
+        .then(register)
+        .catch((e: unknown) => setError({ kind: "unexpected", message: String(e) }))
+        .then(() => setPending((prev) => prev.filter((p) => p.id !== id)));
+      registering.current = registered;
+      // Opening the same cell again must read its choices with this change.
+      choiceCache.hold(item, field, registered);
     },
     [],
   );
@@ -370,9 +429,12 @@ export function useSkysight() {
     [],
   );
 
-  const undoEdit = useCallback(async (change: number) => {
+  /** Undo a change. `cell` is what it changed. */
+  const undoEdit = useCallback(async (change: number, cell?: UndoNotice["cell"]) => {
     setUndoNotice(null);
-    const result = await commands.undoEdit(change);
+    const undoing = commands.undoEdit(change);
+    if (cell) choiceCache.hold({ id: cell.itemId }, cell.field, undoing);
+    const result = await undoing;
     if (result.status === "error") {
       setError(result.error);
     } else if (result.data) {
@@ -417,11 +479,14 @@ export function useSkysight() {
     setKind,
     selectSection,
     stepSection,
-    data: current,
+    data: shown,
     refreshing,
     refresh,
     error,
     setError,
+    rememberedChoices: choiceCache.remembered,
+    readChoices: choiceCache.read,
+    prefetchChoices: choiceCache.prefetch,
     editItem,
     createIssue,
     undoNotice,

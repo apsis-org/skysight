@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import type { EditField } from "../bindings";
 
 /** How long "Undo" is offered. Must be shorter than `HOLD` in `src-tauri/src/poller.rs`, which waits for it to disappear. */
 const UNDO_MS = 10_000;
@@ -8,6 +9,8 @@ export type UndoNotice = {
   message: string;
   /** ID to undo. `null` shows only the message. */
   change: number | null;
+  /** The cell that `change` changed. */
+  cell?: { itemId: string; field: EditField };
   /** What the message is about, offered to open on GitHub. */
   url?: string;
 };
