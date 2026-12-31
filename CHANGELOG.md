@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.4.1](https://github.com/apsis-org/skysight/compare/v1.4.0...v1.4.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* Always open the new version when restarting to update ([8fb79d7](https://github.com/apsis-org/skysight/commit/8fb79d7285cd81dad21f69463a17b4bc516a5596))
+* Keep a single Dock icon after restarting to update ([3fb39d5](https://github.com/apsis-org/skysight/commit/3fb39d52feafed79517606c9e80982a35b5989bf))
+
 ## [1.4.0](https://github.com/apsis-org/skysight/compare/v1.3.0...v1.4.0) (2026-12-30)
 
 
