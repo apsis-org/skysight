@@ -169,6 +169,7 @@ export const ItemRow = memo(function ItemRow({
   onOpen,
   onOpenLinked,
   onEdit,
+  onHoverCell,
   editingField = null,
   edgeColumn = null,
   edgeHidden = false,
@@ -190,6 +191,8 @@ export const ItemRow = memo(function ItemRow({
   onOpenLinked: (item: Item, url: string) => void;
   /** When a cell that can be changed is clicked. `anchor` is the cell. */
   onEdit: (item: Item, field: EditField, anchor: HTMLElement) => void;
+  /** When the pointer enters a cell that can be changed (`field`), or leaves it (`null`). */
+  onHoverCell: (item: Item, field: EditField | null) => void;
   /** The field of this row whose editor is open. */
   editingField?: EditField | null;
   /** Column partially visible at the right edge. Fits its content to the visible width (hidden if `edgeHidden`). */
@@ -218,9 +221,12 @@ export const ItemRow = memo(function ItemRow({
         type="button"
         tabIndex={-1}
         className={`${className} cell-edit`}
+        data-field={field}
         aria-label={`Change ${FIELD_NOUN[field]} of #${item.number}`}
         aria-haspopup="dialog"
         aria-expanded={editingField === field}
+        onPointerEnter={() => onHoverCell(item, field)}
+        onPointerLeave={() => onHoverCell(item, null)}
         onClick={(event) => {
           event.stopPropagation();
           onEdit(item, field, event.currentTarget);

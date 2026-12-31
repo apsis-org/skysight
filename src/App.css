@@ -1070,6 +1070,7 @@ kbd {
 
 .column-filter-options {
   display: flex;
+  flex-grow: 1;
   flex-direction: column;
   min-height: 0;
   overflow-y: auto;
@@ -1158,14 +1159,39 @@ kbd {
   outline-offset: -2px;
 }
 
-/* Says when changes are sent. Below the choices and outside their scrolling, so it is always visible. */
-.cell-editor-note {
+/* Says when changes are sent, and goes on to the next row. Below the choices and outside their scrolling, so it is always visible. */
+.cell-editor-footer {
+  display: flex;
   flex: none;
+  align-items: center;
+  gap: 12px;
   margin: 6px 0 0;
   padding: 6px 14px 0;
   border-top: 1px solid var(--border);
+}
+
+.cell-editor-note {
+  margin: 0;
   color: var(--muted);
   font-size: 12px;
+}
+
+.cell-editor-next {
+  flex-shrink: 0;
+  height: 24px;
+  margin-left: auto;
+  padding: 0 10px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.cell-editor-next:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
 .cell-editor-error {

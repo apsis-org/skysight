@@ -624,17 +624,29 @@ function updateItem(id: string, change: (target: Item) => Item): void {
   }
 }
 
-function editChoices(id: string, field: EditField): EditChoice[] {
+/** How long reading the choices of a cell takes. */
+const CHOICES_MS = 1200;
+
+/** Labels on GitHub that the list doesn't show yet, by item, to check choices that differ from the row. */
+const UNLISTED_LABELS = new Map([[`${ORG}/dock-web#1150`, new Set([L.ready.name])]]);
+
+async function editChoices(id: string, field: EditField): Promise<EditChoice[]> {
+  await new Promise((resolve) => setTimeout(resolve, CHOICES_MS));
   const target = [ISSUES, PRS]
     .flatMap((lists) => Object.values(lists).flat())
     .find((i) => i.id === id);
   if (!target) throw new Error(`mockTauri: unknown item ${id}`);
+  const owner = target.repository.split("/")[0];
+  if (lacksProjectScope(owner, field)) return fail({ kind: "missingProjectScope" });
   const has = {
-    labels: new Set(target.labels.map((label) => label.name)),
+    labels: new Set([
+      ...target.labels.map((label) => label.name),
+      ...(UNLISTED_LABELS.get(id) ?? []),
+    ]),
     assignees: new Set(target.assignees.map((p) => p.login)),
     project: new Set(target.projects.map((p) => p.url)),
   }[field];
-  return choiceValues(target.repository.split("/")[0], field)
+  return choiceValues(owner, field)
     .map((value) => ({ value, selected: has.has(value.id), locked: null }))
     .sort((a, b) => Number(b.selected) - Number(a.selected));
 }
@@ -651,6 +663,11 @@ function choiceValues(owner: string, field: EditField): EditValue[] {
   }
 }
 
+/** An owner whose projects can't be changed for lack of the scope. */
+function lacksProjectScope(owner: string, field: EditField): boolean {
+  return owner === BIG_ORG && field === "project";
+}
+
 /** Fails a command the way the Rust side does: with an `AppError` instead of an `Error`. */
 function fail(error: AppError): Promise<never> {
   return Promise.reject(error);
@@ -661,8 +678,7 @@ function newIssueChoices(
   field: EditField,
 ): EditChoice[] | Promise<EditChoice[]> {
   const owner = Object.keys(REPOS).find((o) => REPOS[o].some((r) => r.id === repositoryId)) ?? "";
-  // An owner whose projects can't be changed for lack of the scope.
-  if (owner === BIG_ORG && field === "project") return fail({ kind: "missingProjectScope" });
+  if (lacksProjectScope(owner, field)) return fail({ kind: "missingProjectScope" });
   return choiceValues(owner, field).map((value) => ({ value, selected: false, locked: null }));
 }
 
@@ -903,6 +919,9 @@ async function findDuplicateCandidates(
 const edits: { target: EditTarget; field: EditField; delta: Delta }[] = [];
 
 function applyEdit(target: EditTarget, field: EditField, delta: Delta): void {
+  if (field === "labels") {
+    for (const { name } of delta.remove) UNLISTED_LABELS.get(target.itemId)?.delete(name);
+  }
   updateItem(target.itemId, (i) => applyDelta(i, field, delta));
   void emit("section-updated", { sectionId: target.sectionId, kind: target.kind });
 }

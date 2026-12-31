@@ -90,8 +90,12 @@ Pins are kept separately for each tab and are stored in the app, not in the conf
 
 ## Changing labels, assignees, and projects
 
-Click a cell in the Labels, Assignees, or Project column to change it. Values you check or uncheck show in the list right away. Click outside the popup or press `Esc` to close it: the changes are sent to GitHub only then, and **Undo** is offered for about 10 seconds. If you quit while the popup is open, its changes are not sent. Cells you don't have permission to change open the details, like the rest of the row.
+Click a cell in the Labels, Assignees, or Project column to change it. Values you check or uncheck show in the list right away. Click outside the popup or press `Esc` to close it: the changes are sent to GitHub only then, and **Undo** is offered for about 10 seconds. Cells you don't have permission to change open the details, like the rest of the row.
 
+- **Next** at the bottom of the popup sends the changes and opens the same column of the next row. It goes through the rows in the order they had when you opened the first popup, skipping those you can't change.
+- While the popup is open, clicking a row only closes it. Clicking another cell you can change opens that one instead, and **Undo** works without closing the popup.
+- Skysight remembers what can be chosen until you quit, so the popup opens right away from the second time on. The latest values are still read from GitHub each time, and changes are sent only after that. If they can't be read, your changes are taken back and an error is shown.
+- If you quit while the popup is open, or before the latest values have been read after closing it, its changes are not sent.
 - Changing projects needs the `project` scope, which `gh auth login` doesn't grant by default. If Skysight says that it is missing, run `gh auth refresh -s project` in a terminal and try again; there is no need to restart the app.
 - Only projects of the repository's owner that you can change are offered. Archived items and closed projects can't be changed from the list.
 - Removing an issue from a project discards its Status and other fields in that project, so Skysight sends the removal only after Undo disappears, when you make another change, or when you quit.
