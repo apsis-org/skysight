@@ -682,11 +682,9 @@ async function createIssue(owner: string, issue: NewIssue): Promise<CreatedIssue
     updatedAgo: 0,
     createdAgo: 0,
   });
-  // GitHub's search finds a new issue only after a while.
-  setTimeout(() => {
-    items.push(created);
-    void emit("section-updated", { sectionId: owner, kind: "issues" });
-  }, 3000);
+  // Shown right away, without waiting for GitHub's search to find it.
+  items.push(created);
+  void emit("section-updated", { sectionId: owner, kind: "issues" });
   return {
     number,
     url: created.url,

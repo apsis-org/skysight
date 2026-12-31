@@ -82,8 +82,9 @@ export const commands = {
 	/**  Labels, people or projects that can be chosen for a new issue in a repository (`repository_id` is `RepoInfo::id`). */
 	getNewIssueChoices: (repositoryId: string, field: EditField, options?: InvokeOptions) => typedError<EditChoice_Serialize[], AppError>(__TAURI_INVOKE("get_new_issue_choices", { repositoryId, field }, options)),
 	/**
-	 *  Creates an issue. `owner` is the tab whose issue lists are then refetched until the issue shows up
-	 *  (notified via `section-updated`). If only adding it to projects failed, succeeds with `projectError` set.
+	 *  Creates an issue and shows it right away in the lists it belongs to (notified via `section-updated`). `owner` is the tab
+	 *  whose issue lists are then refetched until GitHub's search finds it. If only adding it to projects failed, succeeds with
+	 *  `projectError` set.
 	 */
 	createIssue: (owner: string, issue: NewIssue_Deserialize, options?: InvokeOptions) => typedError<CreatedIssue_Serialize, AppError>(__TAURI_INVOKE("create_issue", { owner, issue }, options)),
 	/**  Auth status, last updated time, remaining rate limit, and error. */

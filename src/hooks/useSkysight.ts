@@ -346,8 +346,8 @@ export function useSkysight() {
   );
 
   /**
-   * Create an issue in `reference` (`owner/name`), a repository of `owner`'s tab. The Rust side then refetches the tab's
-   * issue lists until the issue shows up. Announced here, unless adding it to projects failed (the dialog then says so).
+   * Create an issue in `reference` (`owner/name`), a repository of `owner`'s tab. The Rust side adds it to the lists it
+   * belongs to and emits `section-updated`. Announced here, unless adding it to projects failed (the dialog then says so).
    */
   const createIssue = useCallback(
     async (
