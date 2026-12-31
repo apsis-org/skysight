@@ -7,12 +7,17 @@ use std::process::{Command, Stdio};
 
 use tauri::{AppHandle, Manager};
 
-/// Waits for the process `$1` to end, then opens the app `$2`.
+/// Waits for the process `$1` to end (up to about 30 seconds, in case it hangs while quitting), then opens the app `$2`.
+/// `-n` starts a new process even when another copy of the app is running, instead of bringing that one to the front.
 /// Retries because macOS may take a moment to notice that the old app is gone.
 const REOPEN_SCRIPT: &str = r#"
-while kill -0 "$1" 2>/dev/null; do sleep 0.1; done
+i=0
+while [ "$i" -lt 300 ] && kill -0 "$1" 2>/dev/null; do
+  sleep 0.1
+  i=$((i + 1))
+done
 for _ in 1 2 3 4 5; do
-  /usr/bin/open "$2" && exit
+  /usr/bin/open -n "$2" && exit
   sleep 0.5
 done
 "#;
