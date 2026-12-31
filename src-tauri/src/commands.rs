@@ -14,6 +14,7 @@ use crate::github::{IssueCandidate, IssueStatus, ItemDetail, ItemKind, PrStatus,
 use crate::issue_action::{IssueAction, IssueActionResult};
 use crate::poller::{Engine, SectionData, SectionSummary, Status};
 use crate::pr_action::{PrAction, PrActionResult};
+use crate::restart;
 use crate::view::FilterChoices;
 
 /// Only external URLs starting with this prefix are opened.
@@ -320,7 +321,7 @@ pub fn open_url(app: AppHandle, url: String) -> Result<(), AppError> {
 #[tauri::command]
 #[specta::specta]
 pub fn restart_app(app: AppHandle) {
-    app.request_restart();
+    restart::restart(&app);
 }
 
 #[cfg(test)]

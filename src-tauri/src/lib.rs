@@ -9,6 +9,7 @@ mod github;
 mod issue_action;
 mod poller;
 mod pr_action;
+mod restart;
 mod updater;
 mod view;
 
