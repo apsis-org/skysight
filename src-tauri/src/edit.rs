@@ -1026,6 +1026,17 @@ pub fn check_saved(body: &str, field: EditField) -> Result<(), AppError> {
     to_error(&response.errors, field).map_or(Ok(()), Err)
 }
 
+/// Those of the projects that the item was added to, according to the reply to `project_request`. Empty if it can't be read.
+pub fn added_projects<'a>(body: &str, projects: &'a [EditValue]) -> Vec<&'a EditValue> {
+    let response: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    projects
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !response["data"][format!("add{i}")].is_null())
+        .map(|(_, project)| project)
+        .collect()
+}
+
 /// Saves a change to GitHub.
 pub async fn save(
     client: &reqwest::Client,
