@@ -182,7 +182,8 @@ export function CellEditor({
     let pressedRow = false;
     const onPointerDown = (event: PointerEvent) => {
       const { target } = event;
-      pressedRow = event.button === 0 && isOn(target, LIST_ROW);
+      // On macOS, Control+click opens the context menu and no click follows, so close right away.
+      pressedRow = event.button === 0 && !event.ctrlKey && isOn(target, LIST_ROW);
       if (pressedRow || inside(target) || onAnchor(target) || isOn(target, UNDO_TOAST)) return;
       close.current();
     };
