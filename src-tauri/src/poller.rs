@@ -76,9 +76,13 @@ pub struct StatusChanged;
 
 /// A change could not be saved. The list already shows the value before the change again.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
 pub struct EditFailed {
     /// ID returned by `edit_item`. `None` if it was an undo that failed, or the change had been undone.
     pub change: Option<u32>,
+    /// GraphQL node ID of the issue / PR.
+    pub item_id: String,
+    pub field: EditField,
     pub error: AppError,
 }
 
@@ -1343,6 +1347,8 @@ impl Engine {
         if !quitting() {
             let _ = EditFailed {
                 change,
+                item_id: outgoing.target.item_id.clone(),
+                field: outgoing.field,
                 error: edit::describe_failure(error, outgoing),
             }
             .emit(app);

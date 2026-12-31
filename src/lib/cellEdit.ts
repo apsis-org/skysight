@@ -165,6 +165,28 @@ export function remainingDelta(delta: Delta, latest: readonly EditChoice[]): Del
   };
 }
 
+/**
+ * Says which values of a change can't be added or removed according to the latest choices, and why. `null` if there are none.
+ * An archived value counts even though the item already has it, since the row doesn't show it.
+ */
+export function refusedReason(delta: Delta, latest: readonly EditChoice[]): string | null {
+  const byId = new Map(latest.map((choice) => [choice.value.id, choice]));
+  const reasons = [
+    ...delta.add.flatMap((value) => {
+      const choice = byId.get(value.id);
+      const reason = choice ? choice.locked : "no longer available";
+      return reason === null ? [] : [`${emojify(value.name)} can't be added (${reason})`];
+    }),
+    ...delta.remove.flatMap((value) => {
+      const choice = byId.get(value.id);
+      return choice?.selected && choice.locked !== null
+        ? [`${emojify(value.name)} can't be removed (${choice.locked})`]
+        : [];
+    }),
+  ];
+  return reasons.length > 0 ? reasons.join(", ") : null;
+}
+
 /** What changed between the choices as they were read and the checked IDs. Values that can't be changed are left out. */
 export function diffChoices(choices: readonly EditChoice[], checked: ReadonlySet<string>): Delta {
   const changed = choices.filter(
@@ -290,6 +312,28 @@ export function editFailure(error: AppError, field: EditField, reference: string
     kind: "edit",
     message: `Could not change the ${FIELD_NOUN[field]} of ${reference}: ${error.message}`,
   };
+}
+
+/** A field of an item. */
+export type Cell = { itemId: string; field: EditField };
+
+/** Whether `error` is about a change that wasn't saved, so the value went back. */
+export function isEditFailure(error: AppError): boolean {
+  return error.kind === "edit" || error.kind === "missingProjectScope";
+}
+
+/**
+ * The error to go on showing when `cell` is changed. A change to `failed` that wasn't saved stays explained until that cell is
+ * changed again, since it may have failed while another cell was being edited.
+ */
+export function errorAfterEdit(
+  error: AppError | null,
+  failed: Cell | null,
+  cell: Cell,
+): AppError | null {
+  if (error === null || !isEditFailure(error)) return null;
+  const again = failed?.itemId === cell.itemId && failed.field === cell.field;
+  return again ? null : error;
 }
 
 /** Narrows choices down by name, case-insensitively. Label emoji codes match as shown. */
