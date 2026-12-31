@@ -29,6 +29,8 @@ export function errorMessage(error: AppError): string {
       return `GitHub didn't confirm this, and the result could not be read afterwards. Check the state on GitHub before you try again. (${error.message})`;
     case "unchanged":
       return `GitHub didn't confirm this, and it may still go through. ${error.message}`;
+    case "bodyChanged":
+      return "The description was changed on GitHub after you started editing, so yours was not saved.";
     case "missingProjectScope":
       return "Changing projects needs an extra permission. Run gh auth refresh -s project in a terminal, then try again.";
     case "urlNotAllowed":

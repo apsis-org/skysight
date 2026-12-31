@@ -3,12 +3,12 @@ import type { AppError, MergeMethod, PrAction, PrStatus_Serialize as PrStatus } 
 import { useConfirmation } from "../hooks/useConfirmation";
 import { errorMessage, loadErrorMessage } from "../lib/errorMessage";
 import {
-  type ActionKind,
   MERGE_METHOD_LABEL,
   initialMergeMethod,
   mergeBlocker,
   mergeWarning,
 } from "../lib/prActions";
+import type { Sending } from "../lib/prWork";
 import { StateIcon } from "./Icons";
 
 /** Tells that what can be done with the issue / PR could not be read. */
@@ -46,8 +46,8 @@ export function PrActions({
   /** Whether the status is about to be read again. */
   checking: boolean;
   baseRef: string | null;
-  /** What is being sent for this PR (including a comment). */
-  sending: ActionKind | null;
+  /** What is being sent for this PR (including a comment or the body). */
+  sending: Sending | null;
   /** Why the last merge, close or reopen failed. */
   error: AppError | null;
   onRun: (action: PrAction) => Promise<void>;

@@ -6,6 +6,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { flushSync } from "react-dom";
 import {
   type AppError,
   type Comment_Serialize as Comment,
@@ -19,12 +20,23 @@ import {
 } from "../bindings";
 import { rememberIssueStatus, rememberPrStatus, useItemStatus } from "../hooks/usePrStatus";
 import { errorMessage } from "../lib/errorMessage";
+import { focusBodyField, focusDetail } from "../lib/focusTargets";
 import { detailState } from "../lib/linked";
 import { type ActionKind, isInWantedState, withStatus } from "../lib/prActions";
 import { addPostedComment, getPostedComments, settlePostedComments } from "../lib/postedComments";
-import { getPrWork, subscribePrWork, updatePrWork } from "../lib/prWork";
+import {
+  type BodyDraft,
+  afterFailedSave,
+  getPrWork,
+  isSameBody,
+  startBodyEdit,
+  subscribePrWork,
+  updatePrWork,
+} from "../lib/prWork";
 import { relativeAgo } from "../lib/relativeTime";
+import { rememberSavedBody, settleSavedBody, withSavedBody } from "../lib/savedBody";
 import { Avatar } from "./Avatar";
+import { BodyForm } from "./BodyForm";
 import { ChipOverflow } from "./ChipOverflow";
 import { CommentForm } from "./CommentForm";
 import { CloseIcon, ExternalIcon, StateIcon } from "./Icons";
@@ -53,6 +65,7 @@ function remember(id: string, updatedAt: string, detail: ItemDetail) {
   cache.delete(id);
   cache.set(id, { updatedAt, detail });
   settlePostedComments(id, detail.comments);
+  settleSavedBody(id, detail);
   if (cache.size > CACHE_LIMIT) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);
@@ -66,19 +79,29 @@ function expireDetail(id: string) {
 }
 
 /**
- * Fetch a row's body and comments, again when it was updated on GitHub, and when `reloads` changes after `expireDetail`.
- * `detail` is `null` until fetched for the first time.
+ * Fetch a row's body and comments, again when it was updated on GitHub, after `expireDetail`, and when `reloads` changes if
+ * that failed. `detail` is `null` until fetched for the first time. `isCurrent` is whether it was fetched for the row as it is
+ * now, and `isExpired` whether it still has to be refetched after `expireDetail`.
  */
 function useItemDetail(
   { id, updatedAt }: Item,
   reloads: number,
-): { detail: ItemDetail | null; error: AppError | null } {
+): {
+  detail: ItemDetail | null;
+  isCurrent: boolean;
+  isExpired: boolean;
+  error: AppError | null;
+} {
   const key = `${id}@${updatedAt}#${reloads}`;
   const [loaded, setLoaded] = useState<{ key: string; error: AppError | null }>({
     key: "",
     error: null,
   });
+  const cached = cache.get(id);
+  const isExpired = cached?.updatedAt === null;
 
+  // `isExpired` is a dependency because the panel may have been reopened since the action that expired the detail was
+  // sent. `reloads` then changes only in the panel that sent it.
   useEffect(() => {
     if (cache.get(id)?.updatedAt === updatedAt) return;
     let cancelled = false;
@@ -96,10 +119,12 @@ function useItemDetail(
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [key, id, updatedAt]);
+  }, [key, id, updatedAt, isExpired]);
 
   return {
-    detail: cache.get(id)?.detail ?? null,
+    detail: cached ? withSavedBody(id, cached.detail) : null,
+    isCurrent: cached?.updatedAt === updatedAt,
+    isExpired,
     error: loaded.key === key ? loaded.error : null,
   };
 }
@@ -151,6 +176,7 @@ function Thread({ thread, now }: { thread: ReviewThread; now: Date }) {
  * One entry in the conversation (body, comment, or PR review). Avatar on the left, joined by the conversation's vertical line.
  * The body (`isDescription`) gets a slightly lighter surface to set it apart from comments.
  * A review (`reviewState`) shows its result and, below its message, the inline threads it started.
+ * `editor` takes the place of the text, and `button` is shown at the end of the header.
  */
 function Post({
   author,
@@ -160,6 +186,8 @@ function Post({
   isDescription = false,
   reviewState = null,
   threads = [],
+  button = null,
+  editor = null,
 }: {
   author: Person | null;
   createdAt: string;
@@ -168,6 +196,8 @@ function Post({
   isDescription?: boolean;
   reviewState?: string | null;
   threads?: readonly ReviewThread[];
+  button?: ReactNode;
+  editor?: ReactNode;
 }) {
   const login = author?.login ?? "ghost";
   const action = isDescription ? "opened" : reviewState ? "reviewed" : "commented";
@@ -191,12 +221,9 @@ function Post({
               {REVIEWER_STATE_LABEL[reviewState] ?? reviewState}
             </span>
           )}
+          {button}
         </header>
-        {showBody && (
-          <div className="detail-post-body">
-            <Markdown html={html} />
-          </div>
-        )}
+        {showBody && <div className="detail-post-body">{editor ?? <Markdown html={html} />}</div>}
         {threads.length > 0 && (
           <div className="detail-review-threads">
             {threads.map((thread) => (
@@ -244,7 +271,7 @@ function Field({ name, children }: { name: string; children: ReactNode }) {
 /**
  * Details of the selected issue / PR, shown to the right of the list. Body and comments are fetched from GitHub when opened.
  * Links inside are never opened in the app; only github.com links open in the browser.
- * Issues and PRs can also be commented on, closed and reopened here, and PRs merged.
+ * Issues and PRs can also be commented on, closed and reopened here, their bodies edited, and PRs merged.
  */
 export function DetailPanel({
   owner,
@@ -281,7 +308,7 @@ export function DetailPanel({
   } = useItemStatus(row, isListed, reloads);
   const itemStatus = prStatus ?? issueStatus;
   const item = withStatus(row, itemStatus);
-  const { detail, error } = useItemDetail(item, reloads);
+  const { detail, isCurrent, isExpired, error } = useItemDetail(item, reloads);
   const work = useSyncExternalStore(subscribePrWork, () => getPrWork(row.id));
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -331,6 +358,37 @@ export function DetailPanel({
     });
   const commentFailed = work.failure?.action === "comment";
 
+  /** Save the body being edited. As in `run`, its outcome is kept per item. */
+  const saveBody = async () => {
+    const { id, isPullRequest } = row;
+    const { bodyEdit, sending } = getPrWork(id);
+    if (sending !== null || !bodyEdit) return;
+    updatePrWork(id, { sending: "body", bodyFailure: null });
+    const result = await commands.updateBody(owner, isPullRequest ? "prs" : "issues", id, {
+      body: bodyEdit.draft,
+      baseBody: bodyEdit.base.body,
+      baseUpdatedAt: bodyEdit.base.updatedAt,
+      sentBodies: [...bodyEdit.sent],
+    });
+    // The body on GitHub is, or may be, another one than what was fetched.
+    if (result.status === "ok" || result.error.kind !== "actionRefused") expireDetail(id);
+    if (result.status === "ok") {
+      if (result.data) rememberSavedBody(id, result.data);
+      const replacedBody = result.data ? null : bodyEdit.base.body;
+      updatePrWork(id, { sending: null, bodyEdit: null, replacedBody });
+    } else {
+      // The field is read-only meanwhile, so this is still the edit.
+      const failedEdit = afterFailedSave(bodyEdit, result.error);
+      updatePrWork(id, { sending: null, bodyEdit: failedEdit, bodyFailure: result.error });
+    }
+    reload();
+  };
+  /** Change the edit of the body, unless it ended. */
+  const updateBodyEdit = (change: Partial<BodyDraft>) => {
+    const { bodyEdit } = getPrWork(row.id);
+    if (bodyEdit) updatePrWork(row.id, { bodyEdit: { ...bodyEdit, ...change } });
+  };
+
   // It went through after all (e.g. GitHub was slow to merge), so the failure no longer applies.
   const outdatedFailure =
     work.failure !== null &&
@@ -339,6 +397,13 @@ export function DetailPanel({
   useEffect(() => {
     if (outdatedFailure) updatePrWork(row.id, { failure: null });
   }, [outdatedFailure, row.id]);
+
+  // The body that could not be read after saving is shown now (or one that someone else saved since).
+  const isReplacedBodyGone =
+    work.replacedBody !== null && detail !== null && !isSameBody(detail.body, work.replacedBody);
+  useEffect(() => {
+    if (isReplacedBodyGone) updatePrWork(row.id, { replacedBody: null });
+  }, [isReplacedBodyGone, row.id]);
 
   // Draft is shown in the header's state pill, so the info section shows only the review state.
   const status = statusChips(item).filter((chip) => chip.key !== "draft");
@@ -357,6 +422,10 @@ export function DetailPanel({
       : "comments";
   const { tone, label } = detailState(item, item.isPullRequest, issueStatus?.stateReason ?? null);
   const canComment = itemStatus?.canComment ?? false;
+  const canEditBody = itemStatus?.canEditBody ?? false;
+  const { bodyEdit } = work;
+  /** The body was changed on GitHub meanwhile. The form then shows whether that one could be read. */
+  const isBodyConflicting = bodyEdit !== null && work.bodyFailure?.kind === "bodyChanged";
   const actionError = commentFailed ? null : (work.failure?.error ?? null);
   const author = item.author?.login ?? "ghost";
   const hasChanges = item.additions !== null || item.deletions !== null;
@@ -520,21 +589,74 @@ export function DetailPanel({
                 )}
               </span>
             </h3>
-            {error && (
+            {error && !isBodyConflicting && (
               <p className="detail-error" role="alert">
                 {errorMessage(error)}
               </p>
             )}
-            {!detail && !error && <PostSkeleton />}
-            {(detail || posted.length > 0) && (
+            {work.replacedBody !== null && !isReplacedBodyGone && !bodyEdit && (
+              <p className="picker-note" role="status">
+                Your description was saved, but it could not be read from GitHub afterwards. The one
+                from before may still be shown here for a while.
+              </p>
+            )}
+            {!detail && !error && !bodyEdit && <PostSkeleton />}
+            {(detail || bodyEdit || posted.length > 0) && (
               <div className="detail-thread-list">
-                {detail && (
+                {/* While being edited, shown whether or not the detail could be read, so that what was typed isn't lost. */}
+                {(detail || bodyEdit) && (
                   <Post
                     author={item.author}
                     createdAt={item.createdAt}
-                    html={detail.bodyHtml}
+                    html={detail?.bodyHtml ?? ""}
                     now={now}
                     isDescription
+                    button={
+                      detail &&
+                      isCurrent &&
+                      canEditBody &&
+                      !bodyEdit && (
+                        <button
+                          type="button"
+                          className="picker-link"
+                          aria-label="Edit the description"
+                          onClick={() => {
+                            // The field can take the focus only once it is shown.
+                            flushSync(() =>
+                              updatePrWork(item.id, { bodyEdit: startBodyEdit(detail) }),
+                            );
+                            focusBodyField();
+                          }}
+                        >
+                          Edit
+                        </button>
+                      )
+                    }
+                    editor={
+                      bodyEdit && (
+                        <BodyForm
+                          repository={item.repository}
+                          edit={bodyEdit}
+                          allowed={canEditBody}
+                          sending={work.sending}
+                          error={work.bodyFailure}
+                          latest={isExpired ? null : detail}
+                          latestError={error}
+                          onChange={(draft) => updateBodyEdit({ draft })}
+                          onSave={() => void saveBody()}
+                          onOverwrite={({ body, updatedAt }) => {
+                            updateBodyEdit({ base: { body, updatedAt } });
+                            void saveBody();
+                          }}
+                          onClose={() => {
+                            updatePrWork(item.id, { bodyEdit: null, bodyFailure: null });
+                            focusDetail();
+                          }}
+                          onReload={reload}
+                          onOpenUrl={onOpenUrl}
+                        />
+                      )
+                    }
                   />
                 )}
                 {omitted > 0 && (

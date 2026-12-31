@@ -114,9 +114,9 @@ Click **New issue** above the list of issues, or press `n`. Only the repository 
 - If the issue was created but could not be added to a project, the dialog shows the issue and the reason. Add it to the project from the list or on GitHub.
 - A new issue appears in the list right away, without waiting for GitHub's search to find it, but only if it matches the view and the filters.
 
-## Commenting on, closing, and merging
+## Commenting, editing descriptions, closing, and merging
 
-Select an issue or a PR to open its details. From there you can comment on it, close it, or reopen it, and merge PRs. Actions you don't have permission for are not shown.
+Select an issue or a PR to open its details. From there you can comment on it, edit its description, close it, or reopen it, and merge PRs. Actions you don't have permission for are not shown.
 
 - **Close issue**, **Close PR**, and **Merge** ask for confirmation. **Reopen** takes effect right away.
 - When closing an issue, choose the reason: Completed, Not planned, or Duplicate. For a duplicate, also choose the original issue, open or closed, by searching for whole words of its title or for its number. Only issues in the same repository are offered; use GitHub for one in another repository.
@@ -127,6 +127,10 @@ Select an issue or a PR to open its details. From there you can comment on it, c
 - **Preview** above the comment field shows the comment as it will look on GitHub, as when creating an issue. `⌘+Enter` sends it from there too.
 - A comment you are writing is kept while you look at other items, but not after you quit.
 - If the connection is lost while a comment is being sent, Skysight can't tell whether it was posted. It says so, keeps what you wrote, and doesn't send it again by itself.
+- **Edit** above the description lets you change its Markdown, with the same **Preview**. Save with **Save** or `⌘+Enter`. **Cancel** asks before discarding changes. Titles and posted comments can only be edited on GitHub.
+- A description you are editing is kept in the same way as a comment. `Esc` only leaves the field.
+- If the description was changed on GitHub after you started editing it, yours is not saved. Skysight shows the one on GitHub, and you can overwrite it or cancel. A change made at the very moment you save can't be noticed.
+- If the connection is lost while a description is being saved, Skysight reads it again to tell whether it was saved. What you wrote is kept if it wasn't, or if that can't be told.
 - If the connection is lost while closing, reopening, or merging, Skysight reads the state again to tell whether it was done.
 - What you merged or closed stays open in the details until you select another row. GitHub's search takes a while to catch up, so the list follows within about a minute.
 
@@ -140,8 +144,8 @@ Select an issue or a PR to open its details. From there you can comment on it, c
 | `Tab` / `Shift+Tab`           | Move to the tab (account or org) on the right / left                     |
 | `Tab` / `Shift+Tab` (details) | Move between the buttons and fields                                      |
 | `Enter` (button in details)   | Press the button                                                         |
-| `⌘+Enter` (comment)           | Send the comment                                                         |
-| `Esc` (details)               | Cancel merging or closing, leave the comment field, or close the details |
+| `⌘+Enter` (details)           | Send the comment, or save the description                                |
+| `Esc` (details)               | Cancel merging or closing, leave a field, or close the details           |
 | `←` (list row)                | Move to the sidebar                                                      |
 | `→` (sidebar)                 | Return to the list                                                       |
 | `↑` / `↓` (sidebar)           | Move between repositories to filter. `↑` at the top moves to the tab bar |
