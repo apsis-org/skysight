@@ -21,7 +21,7 @@ use crate::create::{self, CreatedIssue, Creation, NewIssue};
 use crate::edit::{self, Delta, EditChoice, EditField, EditKey, EditTarget, Outgoing};
 use crate::error::AppError;
 use crate::github::{
-    self, IssueCandidate, Item, ItemDetail, ItemKind, ItemStatus, RateLimit, RepoInfo,
+    self, IssueCandidate, IssueStatus, Item, ItemDetail, ItemKind, ItemStatus, RateLimit, RepoInfo,
     SearchOutcome, Viewer,
 };
 use crate::pr_action::{self, Action, Done};
@@ -256,6 +256,15 @@ impl Awaited {
         }
     }
 
+    /// Whether the item is open once this is shown. `None` if that isn't known.
+    fn wants_open(&self) -> Option<bool> {
+        match self {
+            Awaited::Present | Awaited::PresentSince(_) => Some(true),
+            Awaited::Gone => Some(false),
+            Awaited::UpdatedSince(_) => None,
+        }
+    }
+
     fn is_shown(&self, item: Option<&Item>) -> bool {
         match self {
             Awaited::Present => item.is_some(),
@@ -329,10 +338,22 @@ fn show_created(
     cache.add_created(row, queries, millis(created_at))
 }
 
-/// After an action was done, stops showing an issue created in the app if it is no longer open.
+/// After an action was done, stops showing an issue created in the app if it was closed, or shows it again if it was reopened.
 /// Returns `true` if there is a change to notify the frontend of.
-fn hide_closed(cache: &Cache, action: &impl Action, item_id: &str) -> bool {
-    action.wanted_state().is_some_and(|state| state != "OPEN") && cache.remove_created(item_id)
+fn follow_action(cache: &Cache, action: &impl Action, item_id: &str) -> bool {
+    action
+        .wanted_state()
+        .is_some_and(|state| cache.set_created_open(item_id, state == "OPEN"))
+}
+
+/// Whether an issue created in the app is still shown as open after closing it, or the reverse, because GitHub's reply
+/// didn't tell whether that was done.
+fn is_unconfirmed(cache: &Cache, item_id: &str, awaited: &Awaited) -> bool {
+    awaited.wants_open().is_some_and(|wanted| {
+        cache
+            .is_created_open(item_id)
+            .is_some_and(|open| open != wanted)
+    })
 }
 
 /// Searches that have no result yet (what to fetch after the views were changed).
@@ -347,6 +368,11 @@ fn missing_searches(config: &Config, cache: &Cache) -> Vec<Search> {
 fn prune(config: &Config, cache: &Cache) {
     let searches = active_searches(config);
     cache.retain(&searches.iter().map(|s| s.query.as_str()).collect());
+}
+
+/// Shows the issues created in the app in the lists that will have them now that the views were changed.
+fn relist_created(config: &Config, cache: &Cache) {
+    cache.update_created_queries(|issue| config.queries_finding_created(issue));
 }
 
 /// Result to store after a fetch. On failure, keeps showing what was found before.
@@ -841,14 +867,17 @@ impl Engine {
         Ok(())
     }
 
-    /// After the config changed, discards the results that can't be used anymore.
+    /// After the config changed, discards the results that can't be used anymore, and updates where created issues are shown.
     fn drop_stale_results(&self, gh_path_changed: bool) {
         if gh_path_changed {
             // It may be signed in to another account, which changes what `@me` finds.
             self.cache.clear();
             let _ = self.tokens.invalidate();
         } else {
-            let _ = self.read_config(|state| prune(&state.config, &self.cache));
+            let _ = self.read_config(|state| {
+                prune(&state.config, &self.cache);
+                relist_created(&state.config, &self.cache);
+            });
         }
     }
 
@@ -1116,14 +1145,36 @@ impl Engine {
             if !is_latest || self.status().is_ok_and(|s| s.slowed_down) {
                 return;
             }
+            // The searches can't tell whether an issue they haven't found yet was closed or reopened.
+            let unconfirmed = is_unconfirmed(&self.cache, item_id, awaited);
+            if unconfirmed {
+                self.confirm_created(app, owner, item_id, refetch).await;
+            }
             let searches = self
                 .read_config(|state| kind_searches(&state.config, owner, kind))
                 .unwrap_or_default();
             let remaining = searches_awaiting(&self.cache, &searches, item_id, awaited);
-            if remaining.is_empty() {
+            if remaining.is_empty() && !unconfirmed {
                 return;
             }
             self.fetch_searches(app, remaining, now()).await;
+        }
+    }
+
+    /// Reads whether an issue created in the app is open, and shows or hides it accordingly.
+    async fn confirm_created(&self, app: &AppHandle, owner: &str, item_id: &str, refetch: u64) {
+        let Ok(status) = self.status_of::<IssueStatus>(item_id).await else {
+            return;
+        };
+        // Changed under the lock, so that what was read before a later action can't replace what that action led to.
+        let changed = self.refetches.lock().is_ok_and(|r| {
+            r.is_latest(item_id, refetch)
+                && self
+                    .cache
+                    .set_created_open(item_id, status.state() == "OPEN")
+        });
+        if changed {
+            self.notify_updated(app, owner, ItemKind::Issues);
         }
     }
 
@@ -1187,16 +1238,17 @@ impl Engine {
         )
         .await;
         drop(sending);
-        if result.is_ok() && hide_closed(&self.cache, action, &id) {
-            self.notify_updated(app, &owner, kind);
-        }
         if result
             .as_ref()
             .err()
             .is_none_or(AppError::may_have_changed_item)
         {
             let awaited = Awaited::after(action, before);
-            self.refetch_until(app, owner, kind, id, awaited);
+            self.refetch_until(app, owner.clone(), kind, id.clone(), awaited);
+        }
+        // After the refetch for an earlier action was replaced, so that it can't change this back (see `confirm_created`).
+        if result.is_ok() && follow_action(&self.cache, action, &id) {
+            self.notify_updated(app, &owner, kind);
         }
         result
     }
@@ -1614,7 +1666,7 @@ mod tests {
     }
 
     #[test]
-    fn shows_a_created_issue_until_it_is_closed() {
+    fn shows_a_created_issue_while_it_is_open() {
         const ALL: &str = "is:issue is:open user:o sort:updated-desc";
         let state = ConfigState {
             config: Config::parse(
@@ -1640,7 +1692,6 @@ mod tests {
             show_created(&state, &cache, row, token_generation, UNIX_EPOCH)
         };
         assert!(!show("o/r", 0), "created with another account");
-        assert!(!show("elsewhere/r", 1), "in no list");
         assert!(!is_listed());
         assert!(show("o/r", 1));
         assert!(is_listed());
@@ -1660,12 +1711,63 @@ mod tests {
         let close = IssueAction::Close {
             reason: CloseReason::Completed,
         };
-        assert!(!hide_closed(&cache, &comment, "new"));
-        assert!(!hide_closed(&cache, &IssueAction::Reopen, "new"));
-        assert!(!hide_closed(&cache, &close, "another"));
+        assert!(!follow_action(&cache, &comment, "new"));
+        assert!(!follow_action(&cache, &IssueAction::Reopen, "new"));
+        assert!(!follow_action(&cache, &close, "another"));
         assert!(is_listed());
-        assert!(hide_closed(&cache, &close, "new"));
+
+        // Whether it was closed has to be read while that isn't known, also after commenting on it.
+        let unconfirmed = |awaited: &Awaited| is_unconfirmed(&cache, "new", awaited);
+        let closing = Awaited::after(&close, String::new());
+        let commenting = Awaited::after(&comment, String::new());
+        assert!(!unconfirmed(&Awaited::Present));
+        assert!(!unconfirmed(&commenting));
+        assert!(unconfirmed(&closing));
+        assert!(unconfirmed(&commenting.replacing(&closing)));
+        assert!(!is_unconfirmed(&cache, "another", &closing));
+
+        assert!(follow_action(&cache, &close, "new"));
         assert!(!is_listed());
+        assert!(!unconfirmed(&closing));
+        let reopening = Awaited::after(&IssueAction::Reopen, String::new());
+        assert!(unconfirmed(&reopening));
+        assert!(follow_action(&cache, &IssueAction::Reopen, "new"));
+        assert!(is_listed());
+        assert!(!unconfirmed(&reopening));
+    }
+
+    #[test]
+    fn shows_a_created_issue_in_views_added_or_changed_later() {
+        const ALL: &str = "is:issue is:open user:o sort:updated-desc";
+        const REPO: &str = "is:issue is:open repo:o/r sort:updated-desc";
+        let config = |views: &str| {
+            Config::parse(&format!("owners:\n  - owner: o\n    issues:\n{views}")).unwrap()
+        };
+        let mut state = ConfigState {
+            config: config("      - {name: A, repos: [other], conditions: [all]}\n"),
+            modified: None,
+            token_generation: 0,
+        };
+        let cache = Cache::default();
+        let row = crate::cache::tests::item("new", "1");
+        assert!(
+            !show_created(&state, &cache, row, 0, UNIX_EPOCH),
+            "in no list"
+        );
+
+        let is_listed = |query: &str| {
+            put(&cache, query);
+            let stored = cache.get(query).unwrap();
+            !stored.result.as_ref().unwrap().items.is_empty()
+        };
+        state.config = config("      - {name: A, allRepos: true, conditions: [all]}\n");
+        assert!(!is_listed(ALL));
+        relist_created(&state.config, &cache);
+        assert!(is_listed(ALL));
+        state.config = config("      - {name: A, repos: [r], conditions: [all]}\n");
+        relist_created(&state.config, &cache);
+        assert!(is_listed(REPO));
+        assert!(!is_listed(ALL));
     }
 
     #[test]
